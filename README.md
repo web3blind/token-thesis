@@ -164,7 +164,7 @@ Report labels support English/Russian; saved assessment text stays in its origin
 
 Rechecks persist exact comparison endpoints separately from annotated revision IDs. Scalar deltas include their own freshness; changed holders, candles, metadata, per-pool values, documents and supply breakdown are also detected. An advanced price-update timestamp does not certify fresh supply data. HTTP 200 and usable/citable evidence are distinct. Conditions use quoted decimal strings (or exact integers); binary float thresholds are refused. Numeric inputs outside the supported practical range (decimal exponent outside ±100 or strings longer than 256 characters) remain unavailable rather than overflowing the report.
 
-Project fetches have a 20-second **total** subprocess deadline, including DNS, redirects and slow streaming, in addition to byte limits and public-IP pinning. Truncated text is labelled partial and its full fetched-text hash is retained. Explicit project URLs stay selected; discovered homepages are rediscovered on recheck.
+Project fetches accept at most **2,000,000 bytes (2 MB)** and have a 20-second **total** subprocess deadline, including DNS, redirects and slow streaming, in addition to public-IP pinning. Oversized pages remain unavailable with `source_too_large` (also exposed by the standalone MCP source tool); the reader never silently treats a partial byte download as a complete source. Truncated text is labelled partial and its full fetched-text hash is retained. Explicit project URLs stay selected; discovered homepages are rediscovered on recheck.
 
 ## Development provenance
 

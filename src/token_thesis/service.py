@@ -12,7 +12,7 @@ from .core import (
 )
 
 
-from .web import fetch_page
+from .web import fetch_page, SourceTooLarge
 
 
 class ConfigurationError(ValueError):
@@ -424,7 +424,9 @@ class Research:
             try:
                 page = mapping(fetch_page(url))
             except ValueError as error:
-                doc.update(status='unavailable', reason='fetch_error', error=str(error))
+                doc.update(status='unavailable',
+                           reason=error.reason if isinstance(error, SourceTooLarge) else 'fetch_error',
+                           error=str(error))
             else:
                 doc.update(page, http_status=200)
                 if not label(page.get('text')) or not label(page.get('url')):

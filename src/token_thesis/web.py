@@ -12,7 +12,14 @@ import socket
 import ssl
 from urllib.parse import urlsplit, urljoin
 
-MAX_BYTES = 500_000
+MAX_BYTES = 2_000_000
+
+
+class SourceTooLarge(ValueError):
+    reason = 'source_too_large'
+
+    def __init__(self):
+        super().__init__(f'Source exceeds the {MAX_BYTES} byte fetch limit.')
 
 
 def safe_target(url):
@@ -117,7 +124,7 @@ def _fetch_page(url):
                 raise ValueError('Compressed source responses are not supported.')
             payload = r.read(MAX_BYTES + 1)
             if len(payload) > MAX_BYTES:
-                raise ValueError('Source exceeds the 500 KB fetch limit.')
+                raise SourceTooLarge()
             return {'url': url, **extract_page(payload.decode('utf-8', errors='replace'), url)}
         except (OSError, ssl.SSLError, http.client.HTTPException):
             raise ValueError('Source transport failed.') from None
@@ -148,7 +155,9 @@ def fetch_page(url, *, timeout=20):
     except ValueError:
         raise ValueError('Source reader returned no valid document.') from None
     if 'error' in result:
-        raise ValueError(result['error'])
+        if result.get('error_code') == SourceTooLarge.reason:
+            raise SourceTooLarge()
+        raise ValueError('Source unavailable: unsafe URL, unsupported content, HTTP or transport failure.')
     page = result['ok']
     if not page.get('text'):
         raise ValueError('Source has no readable text; JavaScript rendering may be required.')
@@ -158,6 +167,8 @@ def fetch_page(url, *, timeout=20):
 if __name__ == '__main__':
     try:
         result = {'ok': _fetch_page(json.load(sys.stdin)['url'])}
+    except SourceTooLarge:
+        result = {'error_code': SourceTooLarge.reason, 'error': str(SourceTooLarge())}
     except Exception:
         result = {'error': 'Source unavailable: unsafe URL, unsupported content, HTTP or transport failure.'}
     print(json.dumps(result, ensure_ascii=False))

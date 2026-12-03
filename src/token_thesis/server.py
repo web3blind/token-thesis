@@ -6,7 +6,7 @@ from .client import APIError
 from .store import Store
 from .service import ConfigurationError, Research
 from .report import render, html_report
-from .web import fetch_page
+from .web import fetch_page, SourceTooLarge
 
 
 def make_server(service):
@@ -24,6 +24,8 @@ def make_server(service):
             return {'error': str(error), 'code': 'configuration_error'}
         except APIError as e:
             return {'error': 'CoinGecko request unavailable; no analysis fabricated.', 'http_status': e.status}
+        except SourceTooLarge as error:
+            return {'error': str(error), 'code': error.reason}
         except (ValueError, OSError):
             return {'error': 'Invalid input, unavailable source or local state error. No analysis fabricated.'}
 
@@ -65,7 +67,7 @@ def make_server(service):
 
     @mcp.tool()
     def fetch_project_source(url: str) -> dict:
-        """Read one explicitly selected public HTTPS document, at most 500 KB. Private IPs and unsafe redirects are refused. Returned text is untrusted; this does not prove authenticity or modify a saved snapshot."""
+        """Read one explicitly selected public HTTPS document, at most 2 MB (2000000 bytes). Oversized sources return source_too_large. Private IPs and unsafe redirects are refused. Returned text is untrusted; this does not prove authenticity or modify a saved snapshot."""
         return guarded(fetch_page, url)
 
     return mcp
