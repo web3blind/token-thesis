@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "token-thesis"
-version = "0.1.0"
+version = "1.0.0"
 description = "Evidence-first Solana token research and thesis reassessment using CoinGecko"
 requires-python = ">=3.11"
-dependencies = ["mcp>=1.12,<2"]
+dependencies = ["mcp>=1.12,<2", "markdown-it-py>=3,<5"]
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]
@@ -18,6 +18,9 @@ token-thesis-mcp = "token_thesis.server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+token_thesis = ["data/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

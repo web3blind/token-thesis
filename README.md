@@ -123,6 +123,51 @@ Metrics are compared only for matching units and scopes; changed pool sets or me
 - No complete automatic vesting/insider attribution, no full-history exhaustiveness, no price-impact simulation, no automatic financial recommendation. A host agent must evaluate the evidence and unknowns.
 - The stdio server is local and single-user. Do not expose it directly as a multi-user network service.
 
+## Judge walkthrough and captured execution
+
+This is a no-UI **agent tool product**, not an API dashboard: the original economic-analysis workflow is shipped inside the wheel and exposed as `token-thesis://workflow` over MCP (`token-thesis skill` over CLI). The host agent uses it to write and preserve its own attributed conclusion, then revisits the SAME reasoning and user conditions against new evidence. No second paid LLM is embedded in the package.
+
+1. Install with the setup below, or with locked dependencies: `.venv/bin/python -m pip install -r requirements.lock` followed by `.venv/bin/python -m pip install -e . --no-deps`.
+2. Start the stdio MCP server and read `token-thesis://workflow`. Resolve BONK, show the mint, analyze it, write a sourced assessment and save it with `save_thesis`.
+3. Run `recheck_analysis` on the annotated ID. Open its returned ID in a NEW process: the comparison, baseline, prior reasoning, measurement scopes and observation freshness are saved, not merely remembered in chat.
+4. Check a long-tail mint without a CoinGecko coin listing: `FnLox4hs8zB3YefUyBdwFtTmZm7cMaNSHr5utV4Yswrm` was live-verified on 3 December 2026. Its onchain endpoints worked; `/coins` returned 404 and the absent global supply/valuation evidence stayed unavailable. This is a technical coverage example, not a token endorsement.
+
+Four screenshots from a **recorded actual CLI execution** (condensed-output observer, not a simulated product interface):
+
+![Exact token identity from the real CoinGecko Solana search](docs/assets/01-identity.png)
+![Real market evidence with different pool and token reserve coverage](docs/assets/02-evidence.png)
+![Saved economic reasoning with evidence references and an immutable ID](docs/assets/03-thesis.png)
+![Actual recheck retaining the original reasoning and refusing to assert fresh cached data](docs/assets/04-recheck.png)
+
+[Demo description and accessible transcript](docs/DEMO.md). [Example research export](docs/assets/sample-research.html). [Example persisted reassessment export](docs/assets/sample-recheck.html). These exports are real snapshots, **not current quotes**. No market change was inserted for a dramatic demo. The video is prepared locally; publishing it and the repository requires owner approval.
+
+## How CoinGecko API is used
+
+CoinGecko supplies identity, prices, supply, valuation, reserves, pools, holders, history, links and observation metadata. Economic claims are linked back to these sources or explicitly read project documents. Missing coverage remains missing; market numbers never stand in for vesting, insider attribution or holder rights.
+
+## How Solana is used
+
+Every analysis is scoped to an exact 32-byte Solana mint. The product fetches Solana token/pool data, validates base/quote relationships and separates mint-level amounts from cross-platform coin supply. No wallet signature, transaction or program deployment is necessary for this read-only research workflow.
+
+## Readable exports and offline history
+
+```bash
+.venv/bin/token-thesis --state-dir state show ANALYSIS_ID --language en --format markdown
+.venv/bin/token-thesis --state-dir state show ANALYSIS_ID --language ru --format markdown
+.venv/bin/token-thesis --state-dir state show ANALYSIS_ID --format html > report.html
+.venv/bin/token-thesis skill
+```
+
+Report labels support English/Russian; saved assessment text stays in its original language. HTML is self-contained, uses escaped source text and a restrictive content-security policy, and loads no remote images or scripts. `list`, `show`, `save-thesis` and MCP local-state tools do not require a key. Only provider operations load credentials.
+
+Rechecks persist exact comparison endpoints separately from annotated revision IDs. Scalar deltas include their own freshness; changed holders, candles, metadata, per-pool values, documents and supply breakdown are also detected. An advanced price-update timestamp does not certify fresh supply data. HTTP 200 and usable/citable evidence are distinct. Conditions use quoted decimal strings (or exact integers); binary float thresholds are refused. Numeric inputs outside the supported practical range (decimal exponent outside ±100 or strings longer than 256 characters) remain unavailable rather than overflowing the report.
+
+Project fetches have a 20-second **total** subprocess deadline, including DNS, redirects and slow streaming, in addition to byte limits and public-IP pinning. Truncated text is labelled partial and its full fetched-text hash is retained. Explicit project URLs stay selected; discovered homepages are rediscovered on recheck.
+
+## Development provenance
+
+New implementation built on 2–3 December 2026 for Long Tail AI Agents. The package uses the public MCP SDK and CoinGecko endpoints, not an organizer starter with a new skin. Generic economic reasoning instructions are original; no private training chapters, private source messages, credentials or operator registration material are shipped.
+
 ## Verification
 
 ```bash

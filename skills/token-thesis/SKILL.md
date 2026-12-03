@@ -42,6 +42,10 @@ The raw bundle deliberately marks economic conclusions `not_established`: only y
 
 ## Reassessment
 
+Recheck results and their baseline/previous-assessment references are persisted in the new snapshot. You can reopen or recheck that ID after restarting; do not rely on the current chat to preserve the audit trail. Inspect `comparison.evidence` for holder/candle/supply-breakdown/metadata/pool/document changes, not just scalar metric changes. A numeric condition result and `observation_freshness` are separate. A failed-to-passed transition is not a comparable improvement when `comparison_status` says `not_comparable`. Repeated, regressed, malformed or missing timestamps never confirm a new observation. Discovered homepages are rediscovered; explicit project URLs remain selected. Partial document readings stay labelled as partial.
+
+Read this workflow through the MCP resource `token-thesis://workflow` or `token-thesis skill` even after wheel-only installation. Local history, exports and thesis saving work without an active CoinGecko key. Use `get_analysis(format="markdown" or "html", language="en" or "ru")` for readable export. The assessment text is preserved in its original language, not automatically translated.
+
 Call `recheck_analysis` using the previous immutable analysis ID. Do not generate a comparison from remembered numbers. Report:
 - what changed for comparable units/scopes;
 - which evidence became unavailable or is cached/stale/undated;

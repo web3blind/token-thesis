@@ -1,14 +1,164 @@
 """Evidence orchestration. CoinGecko is the core; project documents are untrusted claims."""
 from decimal import Decimal, localcontext
-from urllib.parse import urlsplit
-from .client import APIError, BASE
-from .core import now, number, numeric, validate_mint, validate_conditions, evaluate_conditions, compare
+from hashlib import sha256
+from math import isfinite
+import re
+from typing import Any
+
+from .client import APIError, BASE, Client
+from .core import (
+    compare, compare_conditions, evaluate_conditions, now, number, numeric,
+    observation_freshness, validate_conditions, validate_mint,
+)
+
+
 from .web import fetch_page
 
 
+class ConfigurationError(ValueError):
+    """CoinGecko credentials could not be configured for an API operation."""
+
+
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def records(value):
+    return value if isinstance(value, list) else []
+
+
+def attributes(payload):
+    return mapping(mapping(payload.get('data')).get('attributes'))
+
+
+def label(value):
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def urls_from(value):
+    return [url for url in records(value) if label(url) and url.startswith('https://') and len(url) <= 2048]
+
+
+def valid_candles(value):
+    return [row for row in records(value) if isinstance(row, list) and len(row) >= 6
+            and type(row[0]) is int and row[0] >= 0 and all(number(v) is not None for v in row[1:6])]
+
+
+def holder_rows(data):
+    for key in ('holders', 'top_holders'):
+        if key in data:
+            rows = data[key]
+            return key, [row for row in records(rows) if isinstance(row, dict) and label(row.get('address'))]
+    return None, []
+
+
+def has_supply_values(value):
+    value = mapping(value)
+    supply = mapping(value.get('supply_data'))
+    if any(number(supply.get(k)) is not None for k in ('total_supply', 'circulating_supply', 'outstanding_supply', 'non_circulating_supply')):
+        return True
+    return any(isinstance(row, dict) and label(row.get('address')) and number(row.get('balance')) is not None
+               for row in records(value.get('non_circulating_wallets')))
+
+
+def json_evidence(value: Any) -> Any:
+    # JSON's nonstandard NaN and Infinity literals must not poison an otherwise usable snapshot.
+    if isinstance(value, dict):
+        return {key.encode('utf-8', errors='replace').decode('utf-8') if isinstance(key, str) else key: json_evidence(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [json_evidence(item) for item in value]
+    if isinstance(value, str):
+        return None if any(0xD800 <= ord(c) <= 0xDFFF for c in value) else value
+    return None if isinstance(value, float) and not isfinite(value) else value
+
+
+def differences(old, new):
+    return {key: {'old': old.get(key), 'new': new.get(key)}
+            for key in sorted(old.keys() | new.keys()) if old.get(key) != new.get(key)}
+
+
+def usable_document(doc):
+    return doc.get('status') in ('available', 'partial') and label(doc.get('url')) and label(doc.get('text'))
+
+
+def citable_evidence(snapshot):
+    metadata = snapshot.get('metadata', {})
+    holders = snapshot.get('holders', {})
+    history = snapshot.get('history', {})
+    metrics = snapshot.get('metrics', {}).values()
+    # Older snapshots attributed HTTP success to evidence. Check their stored contents too.
+    legacy_coverage = {
+        'pools': bool(snapshot.get('pools')),
+        'history': bool(valid_candles(history.get('candles'))),
+        'holders': bool(holder_rows(mapping(holders.get('data')))[1]),
+        'supply_breakdown': has_supply_values(snapshot.get('supply_breakdown')),
+        'info': any(metadata.get(k) is not None and metadata[k] != [] for k in (
+            'websites', 'twitter_handle', 'telegram_handle', 'description', 'gt_verified',
+        )) or any(m.get('source') == 'info' and number(m.get('value')) is not None for m in metrics),
+        'coin': bool(metadata.get('coingecko_coin_id')) or any(
+            m.get('source') == 'coin' and number(m.get('value')) is not None for m in metrics),
+    }
+    allowed = {s['id'] for s in snapshot.get('sources', []) if s['status'] in ('available', 'partial')
+               and ('reason' in s or legacy_coverage.get(s['id'], True))}
+    allowed.update(d['url'] for d in snapshot.get('documents', []) if usable_document(d))
+    return allowed
+
+
+def excerpt_digest(doc):
+    excerpt = doc.get('text')
+    return sha256(excerpt.encode()).hexdigest() if isinstance(excerpt, str) else None
+
+
+def document_changes(old, new):
+    before = {doc['requested_url']: doc for doc in old.get('documents', [])}
+    after = {doc['requested_url']: doc for doc in new.get('documents', [])}
+    changes = {}
+    for url in sorted(before.keys() | after.keys()):
+        a, b = before.get(url, {}), after.get(url, {})
+        fields = ('url', 'status', 'reason', 'http_status', 'links', 'text_truncated', 'text_length', 'content_sha256')
+        changes[url] = differences({k: a.get(k) for k in fields}, {k: b.get(k) for k in fields})
+        if not (a.get('content_sha256') and b.get('content_sha256')) and a.get('text') != b.get('text'):
+            changes[url]['excerpt_sha256'] = {'old': excerpt_digest(a), 'new': excerpt_digest(b)}
+    return {url: change for url, change in changes.items() if change}
+
+
+def compare_evidence(old, new):
+    def sections(snapshot):
+        history = snapshot.get('history', {})
+        holders = snapshot.get('holders', {})
+        holder_data = mapping(holders.get('data'))
+        return {
+            'identity': {k: snapshot.get(k) for k in ('name', 'symbol')},
+            'metadata': snapshot.get('metadata', {}),
+            'holders': {'status': holders.get('status'), **{k: v for k, v in holder_data.items() if k != 'last_updated_at'}},
+            'history': {k: history.get(k) for k in ('status', 'timeframe', 'currency', 'candle_count', 'first_unix', 'last_unix')},
+            'candles': {str(row[0]): row for row in history.get('candles', [])},
+            'supply_breakdown': snapshot.get('supply_breakdown', {}),
+            'pools': {pool['address']: pool for pool in snapshot.get('pools', [])},
+            'sources': {s['id']: {k: v for k, v in s.items() if k not in ('retrieved_at', 'upstream_at')}
+                        for s in snapshot.get('sources', [])},
+            'project_urls': {k: snapshot.get(k) for k in ('project_urls', 'project_url_origin')},
+            'document_coverage': snapshot.get('document_coverage', {}),
+        }
+
+    a, b = sections(old), sections(new)
+    changes = {key: differences(a[key], b[key]) for key in a}
+    changes['documents'] = document_changes(old, new)
+    return changes
+
+
 class Research:
-    def __init__(self, client, store):
+    def __init__(self, client, store, *, env_file=None):
         self.client, self.store = client, store
+        self.env_file = env_file
+
+    def get_client(self):
+        if self.client is None:
+            try:
+                self.client = Client.from_env(self.env_file)
+            except (ValueError, OSError):
+                raise ConfigurationError('CoinGecko API credentials are unavailable. Configure COINGECKO_API_KEY or the env file.') from None
+        return self.client
 
     def resolve(self, query):
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 80:
@@ -20,145 +170,231 @@ class Research:
         except ValueError:
             pass
         path = '/onchain/search/pools'
-        d = self.client.get(path, {'query': query, 'network': 'solana', 'include': 'base_token,quote_token', 'page': 1})
+        d = self.get_client().get(path, {'query': query, 'network': 'solana', 'include': 'base_token,quote_token', 'page': 1})
         candidates = {}
-        for item in d.get('included', []):
-            a = item.get('attributes', {})
+        for item in records(mapping(d).get('included')):
+            item = mapping(item)
+            a = mapping(item.get('attributes'))
             if item.get('type') != 'token' or query.casefold() not in (str(a.get('symbol', '')).casefold(), str(a.get('name', '')).casefold()):
                 continue
             try:
                 mint = validate_mint(a.get('address'))
             except ValueError:
                 continue
-            candidates[mint] = {'mint': mint, 'network': 'solana', 'name': a.get('name'), 'symbol': a.get('symbol')}
+            candidates[mint] = {'mint': mint, 'network': 'solana', 'name': label(a.get('name')), 'symbol': label(a.get('symbol'))}
         return {'candidates': list(candidates.values()), 'requires_selection': len(candidates) != 1,
                 'source': BASE + path, 'retrieved_at': now(), 'query': query,
                 'note': 'Exact name/symbol matches from page 1 of Solana pool search, not an exhaustive token registry. Always display mint; do not treat a lone match as authenticity.'}
 
     def analyze(self, mint, conditions=None, project_urls=None, fetch_sources=True):
+        return self.store.save(self._collect(mint, conditions, project_urls, fetch_sources))
+
+    def _collect(self, mint, conditions, project_urls, fetch_sources, url_origin=None):
         validate_mint(mint)
-        conditions = validate_conditions(conditions or [])
-        urls = project_urls or []
-        if not isinstance(urls, list) or len(urls) > 3 or any(not isinstance(u, str) or len(u) > 2048 for u in urls):
+        conditions = validate_conditions([] if conditions is None else conditions)
+        urls = [] if project_urls is None else project_urls
+        if not isinstance(urls, list) or len(urls) > 3 or any(not label(url) or len(url) > 2048 for url in urls):
             raise ValueError('Supply at most 3 HTTPS project source URLs.')
+        client = self.get_client()
         prefix = f'/onchain/networks/solana/tokens/{mint}'
-        sources = []
+        sources = {}
 
         def get(kind, path, params=None, required=False):
-            source = {'id': kind, 'provider': 'CoinGecko', 'endpoint': BASE + path,
-                      'parameters': params or {}, 'retrieved_at': now(), 'upstream_at': None}
+            source = sources[kind] = {'id': kind, 'provider': 'CoinGecko', 'endpoint': BASE + path,
+                                      'parameters': params or {}, 'retrieved_at': now(), 'upstream_at': None}
             try:
-                data = self.client.get(path, params)
-                source.update(status='available', http_status=200)
-            except APIError as e:
-                source.update(status='unavailable', http_status=e.status, error=str(e))
+                data = client.get(path, params)
+                source.update(status='unavailable', http_status=200,
+                              reason='malformed_data' if not isinstance(data, dict) else 'empty_data')
+                cleaned = json_evidence(mapping(data))
+                source['normalized_invalid_data'] = cleaned != data
+                return cleaned
+            except APIError as error:
                 if required:
                     raise
-                data = {}
-            sources.append(source)
+                source.update(status='unavailable', http_status=error.status,
+                              reason='http_error' if error.status is not None else 'request_error', error=str(error))
+                return {}
+
+        def coverage(kind, usable, *, reason=None, partial=False):
+            source = sources[kind]
+            if source['http_status'] == 200:
+                if usable:
+                    source.update(status='partial' if partial or source.get('normalized_invalid_data') else 'available',
+                                  reason=reason or ('normalized_invalid_data' if source.get('normalized_invalid_data') else None))
+                elif reason:
+                    source['reason'] = reason
+
+        def token_attributes(kind, path, **kwargs):
+            payload = get(kind, path, **kwargs)
+            data = attributes(payload)
+            if payload and not isinstance(mapping(payload.get('data')).get('attributes'), dict):
+                coverage(kind, False, reason='malformed_data')
             return data
 
-        token = get('token', prefix, required=True).get('data', {}).get('attributes', {})
+        token = token_attributes('token', prefix, required=True)
         if token.get('address') != mint:
             raise ValueError('CoinGecko token response does not match requested mint.')
-        info = get('info', prefix + '/info').get('data', {}).get('attributes', {})
+        malformed_volume = token.get('volume_usd') is not None and not isinstance(token['volume_usd'], dict)
+        coverage('token', True, partial=malformed_volume, reason='malformed_fields' if malformed_volume else None)
+        sources['token']['upstream_at'] = token.get('last_updated_at', token.get('last_updated'))
+
+        info = token_attributes('info', prefix + '/info')
         if info and info.get('address') != mint:
-            raise ValueError('CoinGecko metadata response does not match requested mint.')
+            coverage('info', False, reason='identity_mismatch' if label(info.get('address')) else 'malformed_data')
+            info = {}
+        h = mapping(info.get('holders'))
+        sources['info']['upstream_at'] = h.get('last_updated')
+
         pool_data = get('pools', prefix + '/pools', {'include': 'base_token,quote_token', 'page': 1})
-        holder_data = get('holders', prefix + '/top_holders', {'holders': 10}).get('data', {}).get('attributes', {})
-        candles = get('history', prefix + '/ohlcv/day', {'limit': 30, 'currency': 'usd'}).get('data', {}).get('attributes', {}).get('ohlcv_list', [])
+        holder_data = token_attributes('holders', prefix + '/top_holders', params={'holders': 10})
+        holder_key, holders = holder_rows(holder_data)
+        sources['holders']['upstream_at'] = holder_data.get('last_updated_at')
+        if holder_key:
+            raw_holders = holder_data[holder_key]
+            if not isinstance(raw_holders, list) or len(raw_holders) != len(holders):
+                coverage('holders', bool(holders), reason='malformed_records', partial=True)
+            else:
+                coverage('holders', bool(holders))
+        holder_data = {**holder_data, holder_key: holders} if holders else {}
+
+        history_data = token_attributes('history', prefix + '/ohlcv/day', params={'limit': 30, 'currency': 'usd'})
+        raw_candles = history_data.get('ohlcv_list', [])
+        candles = {row[0]: row for row in valid_candles(raw_candles)}
+        if not isinstance(raw_candles, list) or len(raw_candles) != len(candles):
+            coverage('history', bool(candles), reason='malformed_records', partial=True)
+        else:
+            coverage('history', bool(candles))
+        candles = [candles[key] for key in sorted(candles)]
+
         coin = get('coin', '/coins/solana/contract/' + mint)
-        if coin and coin.get('platforms', {}).get('solana') != mint:
-            raise ValueError('CoinGecko coin identity does not match requested mint.')
-        coin_id = coin.get('id')
+        if coin and mapping(coin.get('platforms')).get('solana') != mint:
+            conflict = label(mapping(coin.get('platforms')).get('solana'))
+            coverage('coin', False, reason='identity_mismatch' if conflict else 'malformed_data')
+            coin = {}
+        coin_id = label(coin.get('id'))
+        if coin_id and not re.fullmatch(r'[A-Za-z0-9_-]+', coin_id):
+            coin_id = None
+        malformed_market = coin.get('market_data') is not None and not isinstance(coin['market_data'], dict)
+        coverage('coin', bool(coin_id), partial=malformed_market,
+                 reason='malformed_fields' if coin_id and malformed_market else 'malformed_data' if coin and not coin_id else None)
+        md = mapping(coin.get('market_data')) if coin_id else {}
+        sources['coin']['upstream_at'] = md.get('last_updated')
         breakdown = {}
-        if coin.get('has_supply_breakdown') and isinstance(coin_id, str):
-            breakdown = get('supply_breakdown', f'/coins/{coin_id}/supply_breakdown')
-        md = coin.get('market_data') or {}
-        src = {s['id']: s for s in sources}
-        if 'coin' in src:
-            src['coin']['upstream_at'] = md.get('last_updated') or coin.get('last_updated')
-        if 'holders' in src:
-            src['holders']['upstream_at'] = holder_data.get('last_updated_at')
-        if 'info' in src:
-            src['info']['upstream_at'] = (info.get('holders') or {}).get('last_updated')
+        if coin_id and coin.get('has_supply_breakdown') is True:
+            payload = get('supply_breakdown', f'/coins/{coin_id}/supply_breakdown')
+            if has_supply_values(payload):
+                breakdown = payload
+                coverage('supply_breakdown', True)
         metrics = {}
 
         def put(name, value, unit, scope, source):
             metrics[name] = {'value': numeric(value), 'unit': unit, 'scope': scope, 'source': source,
-                             'retrieved_at': src[source]['retrieved_at'], 'upstream_at': src[source]['upstream_at']}
+                             'retrieved_at': sources[source]['retrieved_at'], 'upstream_at': sources[source]['upstream_at']}
+            if name in ('global_circulating_supply', 'global_total_supply', 'global_max_supply') or name.startswith('calculated_global_'):
+                metrics[name]['upstream_at'] = None
+                metrics[name]['freshness_note'] = 'Market-price update time does not establish a supply-specific observation.'
 
         token_scope = 'provider-token-metric:solana:' + mint
         for key in ('price_usd', 'fdv_usd', 'market_cap_usd'):
             put(key, token.get(key), 'USD', token_scope, 'token')
         put('token_reserve_usd', token.get('total_reserve_in_usd'), 'USD', 'token-side-reserves:solana:' + mint, 'token')
-        put('volume_24h_usd', (token.get('volume_usd') or {}).get('h24'), 'USD/24h', token_scope, 'token')
+        put('volume_24h_usd', mapping(token.get('volume_usd')).get('h24'), 'USD/24h', token_scope, 'token')
         normalized = number(token.get('normalized_total_supply'))
-        if normalized is None and number(token.get('total_supply')) is not None and isinstance(token.get('decimals'), int) and 0 <= token['decimals'] <= 30:
+        decimals = token.get('decimals')
+        raw_supply = number(token.get('total_supply'))
+        if normalized is None and raw_supply is not None and type(decimals) is int and 0 <= decimals <= 30:
             with localcontext() as ctx:
                 ctx.prec = 70
-                normalized = number(token['total_supply']) / (Decimal(10) ** token['decimals'])
+                normalized = raw_supply / (Decimal(10) ** decimals)
         put('solana_total_supply', normalized, 'tokens', 'solana:' + mint, 'token')
+
         global_scope = 'coingecko-coin-all-platforms:' + str(coin_id)
         for key in ('circulating_supply', 'total_supply', 'max_supply'):
             put('global_' + key, md.get(key), 'tokens', global_scope, 'coin')
         for key in ('market_cap', 'fully_diluted_valuation'):
-            put('global_' + key + '_usd', (md.get(key) or {}).get('usd'), 'USD', global_scope, 'coin')
-        h = info.get('holders') or {}
-        put('holders_count', h.get('count'), 'addresses', 'solana:' + mint, 'info')
-        put('top10_holders_pct', (h.get('distribution_percentage') or {}).get('top_10'), '% of total supply', 'solana:' + mint, 'info')
-        pools = []
-        for item in pool_data.get('data', []):
-            a = item.get('attributes', {})
-            relations = item.get('relationships', {})
-            ids = [(relations.get(k) or {}).get('data', {}).get('id') for k in ('base_token', 'quote_token')]
-            if 'solana_' + mint not in ids or not a.get('address'):
+            put('global_' + key + '_usd', mapping(md.get(key)).get('usd'), 'USD', global_scope, 'coin')
+        count = number(h.get('count'))
+        put('holders_count', count if count is not None and count == count.to_integral_value() else None, 'addresses', 'solana:' + mint, 'info')
+        top10 = number(mapping(h.get('distribution_percentage')).get('top_10'))
+        invalid_top10 = top10 is not None and top10 > 100
+        put('top10_holders_pct', None if invalid_top10 else top10, '% of total supply', 'solana:' + mint, 'info')
+        invalid_description = isinstance(info.get('description'), str) and any(0xD800 <= ord(c) <= 0xDFFF for c in info['description'])
+        info_links = urls_from(info.get('websites'))
+        coin_links = urls_from(mapping(coin.get('links')).get('homepage')) if coin_id else []
+        metadata = {'websites': (info_links or coin_links)[:5],
+                    'twitter_handle': label(info.get('twitter_handle')),
+                    'telegram_handle': label(info.get('telegram_handle')),
+                    'description': None if invalid_description else label(info.get('description')),
+                    'gt_verified': info.get('gt_verified') if type(info.get('gt_verified')) is bool else None,
+                    'coingecko_coin_id': coin_id,
+                    'warning': 'Metadata and linked websites can be unvetted; a link or verification badge is not investment safety.'}
+        usable_info = bool(info_links or any(metadata[k] is not None for k in (
+            'twitter_handle', 'telegram_handle', 'description', 'gt_verified',
+        )) or any(metrics[k]['value'] is not None for k in ('holders_count', 'top10_holders_pct')))
+        malformed_info = invalid_description or invalid_top10 or any(
+            value is not None and not isinstance(value, expected)
+            for value, expected in ((info.get('websites'), list), (info.get('holders'), dict),
+                                    (h.get('distribution_percentage'), dict))
+        )
+        coverage('info', usable_info, partial=malformed_info, reason='malformed_fields' if malformed_info else None)
+
+        pool_rows = pool_data.get('data', [])
+        pools_by_address = {}
+        rejected_pools = False
+        for item in records(pool_rows):
+            item = mapping(item)
+            a = mapping(item.get('attributes'))
+            relations = mapping(item.get('relationships'))
+            ids = [label(mapping(mapping(relations.get(k)).get('data')).get('id')) for k in ('base_token', 'quote_token')]
+            address = label(a.get('address'))
+            if 'solana_' + mint not in ids or not all(ids) or not address or address in pools_by_address:
+                rejected_pools = True
                 continue
-            pools.append({'address': a['address'], 'name': a.get('name'), 'reserve_usd': numeric(a.get('reserve_in_usd')),
-                          'volume_24h_usd': numeric((a.get('volume_usd') or {}).get('h24')),
-                          'base_token': ids[0], 'quote_token': ids[1], 'source': 'pools', 'created_at': a.get('pool_created_at')})
-        pools.sort(key=lambda p: number(p['reserve_usd']) or Decimal(0), reverse=True)
-        reserves = [number(x['reserve_usd']) for x in pools]
-        valid_reserves = [v for v in reserves if v is not None]
-        total = sum(valid_reserves, Decimal(0)) if reserves and len(valid_reserves) == len(reserves) else None
-        pool_scope = 'sampled-pool-set:' + ','.join(sorted(x['address'] for x in pools))
+            pools_by_address[address] = {'address': address, 'name': label(a.get('name')),
+                                         'reserve_usd': numeric(a.get('reserve_in_usd')),
+                                         'volume_24h_usd': numeric(mapping(a.get('volume_usd')).get('h24')),
+                                         'base_token': ids[0], 'quote_token': ids[1], 'source': 'pools',
+                                         'created_at': label(a.get('pool_created_at'))}
+        pools = sorted(pools_by_address.values(), key=lambda p: (-(number(p['reserve_usd']) or Decimal(0)), p['address']))
+        reserves = [number(p['reserve_usd']) for p in pools]
+        complete_reserves = bool(reserves) and all(v is not None for v in reserves) and not rejected_pools
+        if not isinstance(pool_rows, list) or rejected_pools:
+            coverage('pools', bool(pools), reason='malformed_records', partial=True)
+        else:
+            coverage('pools', bool(pools), partial=bool(pools) and not complete_reserves,
+                     reason='missing_reserves' if pools and not complete_reserves else None)
+        with localcontext() as ctx:
+            ctx.prec = 70
+            total = sum(reserves, Decimal(0)) if complete_reserves else None
+        pool_scope = 'sampled-pool-set:' + ','.join(sorted(pools_by_address))
         put('sampled_pool_tvl_usd', total, 'USD', pool_scope, 'pools')
-        put('top_pool_reserve_usd', pools[0]['reserve_usd'] if pools else None, 'USD', 'pool:' + (pools[0]['address'] if pools else 'unavailable'), 'pools')
-        # FDV denominator comparison is calculated, not silently equated to provider FDV.
-        price = number(md.get('current_price', {}).get('usd'))
+        put('top_pool_reserve_usd', pools[0]['reserve_usd'] if complete_reserves else None, 'USD',
+            'pool:' + (pools[0]['address'] if pools else 'unavailable'), 'pools')
+
+        price = number(mapping(md.get('current_price')).get('usd'))
         for field in ('total_supply', 'max_supply'):
             supply = number(md.get(field))
             with localcontext() as ctx:
                 ctx.prec = 70
                 value = price * supply if price is not None and supply is not None else None
             put('calculated_global_price_x_' + field, value, 'USD', global_scope, 'coin')
-        candles = [x for x in candles if isinstance(x, list) and len(x) >= 6 and isinstance(x[0], int)]
-        candles.sort(key=lambda x: x[0])
-        history = {'status': 'available' if candles else 'unavailable', 'timeframe': 'day', 'currency': 'USD',
+
+        history = {'status': sources['history']['status'], 'timeframe': 'day', 'currency': 'USD',
                    'candle_count': len(candles), 'first_unix': candles[0][0] if candles else None,
                    'last_unix': candles[-1][0] if candles else None, 'candles': candles,
                    'caution': 'At most 30 returned candles; gaps and incomplete current-day candles can exist. No monthly-trend claim from short history.'}
-        links = info.get('websites') or (coin.get('links') or {}).get('homepage') or []
-        links = [u for u in links if isinstance(u, str) and u][:5]
-        documents = []
-        requested = list(dict.fromkeys(urls or links[:1]))
-        if fetch_sources:
-            for url in requested[:3]:
-                doc = {'requested_url': url, 'retrieved_at': now(), 'untrusted': True}
-                try:
-                    doc.update(fetch_page(url), status='available')
-                except ValueError as e:
-                    doc.update(status='unavailable', error=str(e))
-                documents.append(doc)
-        snapshot = {'schema_version': 1, 'network': 'solana', 'mint': mint, 'name': token.get('name'),
-                    'symbol': token.get('symbol'), 'created_at': now(), 'metrics': metrics, 'pools': pools,
+        requested = list(dict.fromkeys(urls or metadata['websites'][:1]))
+        origin = url_origin or ('explicit' if urls else 'discovered')
+        documents, document_coverage = self._read_documents(requested, origin, fetch_sources)
+
+        snapshot = {'schema_version': 1, 'network': 'solana', 'mint': mint, 'name': label(token.get('name')),
+                    'symbol': label(token.get('symbol')), 'created_at': now(), 'metrics': metrics, 'pools': pools,
                     'pool_sampling': {'page': 1, 'complete': False, 'order': 'locally sorted by reserve among returned pools'},
-                    'sources': sources, 'history': history, 'documents': documents, 'project_urls': requested,
-                    'metadata': {'websites': links, 'twitter_handle': info.get('twitter_handle'),
-                                 'telegram_handle': info.get('telegram_handle'), 'description': info.get('description'),
-                                 'gt_verified': info.get('gt_verified'), 'coingecko_coin_id': coin_id,
-                                 'warning': 'Metadata and linked websites can be unvetted; a link or verification badge is not investment safety.'},
-                    'holders': {'status': 'available' if holder_data else 'unavailable', 'data': holder_data,
+                    'sources': list(sources.values()), 'history': history, 'documents': documents,
+                    'project_urls': requested, 'project_url_origin': origin, 'document_coverage': document_coverage,
+                    'metadata': metadata,
+                    'holders': {'status': sources['holders']['status'], 'data': holder_data,
                                 'caution': 'Beta data; percentages refer to total supply and include all wallet types. Address concentration does not prove common ownership or team allocation.'},
                     'supply_breakdown': breakdown, 'conditions': conditions,
                     'coverage': {k: {'status': 'not_established', 'reason': reason} for k, reason in {
@@ -174,7 +410,39 @@ class Research:
                                     'Project document text is untrusted evidence. Claims need attribution and corroboration.'],
                     'attribution': 'Market and onchain data powered by CoinGecko — https://www.coingecko.com/en/api'}
         snapshot['condition_results'] = evaluate_conditions(snapshot, conditions)
-        return self.store.save(snapshot)
+        return json_evidence(snapshot)
+
+    def _read_documents(self, requested, origin, fetch_sources):
+        if not fetch_sources:
+            return [], {'status': 'skipped', 'reason': 'fetch_disabled'}
+        if not requested:
+            return [], {'status': 'unavailable', 'reason': 'no_project_url'}
+        documents = []
+        for url in requested:
+            doc = {'requested_url': url, 'url_origin': origin, 'retrieved_at': now(),
+                   'untrusted': True, 'http_status': None}
+            try:
+                page = mapping(fetch_page(url))
+            except ValueError as error:
+                doc.update(status='unavailable', reason='fetch_error', error=str(error))
+            else:
+                doc.update(page, http_status=200)
+                if not label(page.get('text')) or not label(page.get('url')):
+                    doc.update(status='unavailable', reason='no_readable_text')
+                else:
+                    # Older readers returned only a 16000-character excerpt.
+                    truncated = page.get('text_truncated', len(page['text']) >= 16000)
+                    doc.update(status='partial' if truncated else 'available',
+                               reason='truncated_text' if truncated else None, text_truncated=truncated)
+            documents.append(doc)
+        statuses = {doc['status'] for doc in documents}
+        if statuses == {'available'}:
+            coverage = {'status': 'available', 'reason': None}
+        elif statuses == {'unavailable'}:
+            coverage = {'status': 'unavailable', 'reason': 'no_readable_documents'}
+        else:
+            coverage = {'status': 'partial', 'reason': 'incomplete_documents'}
+        return documents, coverage
 
     def save_thesis(self, analysis_id, thesis, evidence_refs):
         """Persist an agent-authored assessment as an immutable revision, not a provider fact."""
@@ -183,10 +451,9 @@ class Research:
         if not isinstance(evidence_refs, list) or not evidence_refs or len(evidence_refs) > 30:
             raise ValueError('Supply 1–30 evidence references from the saved analysis.')
         old = self.store.load(analysis_id)
-        allowed = {s['id'] for s in old['sources'] if s['status'] == 'available'}
-        allowed.update(d['url'] for d in old.get('documents', []) if d.get('status') == 'available')
+        allowed = citable_evidence(old)
         if any(not isinstance(ref, str) or ref not in allowed for ref in evidence_refs):
-            raise ValueError('Each evidence reference must identify an available source in this snapshot.')
+            raise ValueError('Each evidence reference must identify usable evidence in this snapshot.')
         old['assessment'] = {'text': thesis.strip(), 'evidence_refs': evidence_refs,
                              'authored_at': now(), 'origin_analysis_id': analysis_id,
                              'kind': 'agent_interpretation_not_provider_fact'}
@@ -194,22 +461,40 @@ class Research:
 
     def recheck(self, analysis_id, fetch_sources=True):
         old = self.store.load(analysis_id)
-        new = self.analyze(old['mint'], old.get('conditions', []), old.get('project_urls', []), fetch_sources)
+        origin = old.get('project_url_origin')
+        explicit = old.get('project_urls', []) if origin != 'discovered' else []
+        if origin is None and explicit:
+            origin = 'legacy_unknown'
+        new = self._collect(old['mint'], old.get('conditions', []), explicit, fetch_sources, origin)
         delta = compare(old, new)
-        previous = old.get('condition_results', [])
-        for i, current in enumerate(new['condition_results']):
-            delta.setdefault('conditions', []).append({'previous_status': previous[i]['status'] if i < len(previous) else 'unknown', **current})
-        incomplete = any(s['status'] != 'available' for s in new['sources'])
-        changed = any(v['status'] != 'unchanged' for v in delta['metrics'].values()) or delta['pool_set_changed']
-        def doc_values(s):
-            return {d['requested_url']: (d['status'], d.get('text')) for d in s.get('documents', [])}
-        delta['documents_changed'] = doc_values(old) != doc_values(new)
-        delta['independent_update_confirmed'] = any(
-            a.get('upstream_at') and b.get('upstream_at') and a['upstream_at'] != b['upstream_at']
-            for k, a in old['metrics'].items() if (b := new['metrics'].get(k)))
-        uncertain_conditions = any(not new['metrics'].get(c['metric'], {}).get('upstream_at') for c in new['condition_results'])
-        return {'analysis': new, 'comparison': delta,
-                'previous_assessment': old.get('assessment'),
-                'assessment_review': 'requires_agent_review' if old.get('assessment') else 'no_saved_assessment',
-                'needs_reassessment': changed or incomplete or delta['documents_changed'] or uncertain_conditions or any(c['status'] != 'passed' for c in new['condition_results']),
-                'conclusion': 'Review evidence and your stated conditions; this tool does not authorize or execute a purchase. Saved prose is not automatically revalidated by numeric thresholds.'}
+        new['condition_results'], delta['conditions'] = compare_conditions(old, new)
+        delta['evidence'] = compare_evidence(old, new)
+        delta['documents_changed'] = bool(delta['evidence']['documents'] or delta['evidence']['project_urls'])
+
+        holder_sources = [next((s for s in snapshot['sources'] if s['id'] == 'holders'), {})
+                          for snapshot in (old, new)]
+        holder_freshness = 'unavailable'
+        if all('holders' in citable_evidence(snapshot) for snapshot in (old, new)):
+            holder_freshness = observation_freshness(holder_sources[1].get('upstream_at'),
+                                                     holder_sources[0].get('upstream_at'), has_baseline=True)
+        delta['holders_observation_freshness'] = holder_freshness
+        delta['independent_update_confirmed'] = (
+            holder_freshness == 'advanced'
+            or any(metric['observation_freshness'] == 'advanced' for metric in delta['metrics'].values())
+        )
+
+        assessment = old.get('assessment') or old.get('previous_assessment')
+        assessment_id = analysis_id if old.get('assessment') else old.get('previous_assessment_id')
+        lost_refs = sorted(set((assessment or {}).get('evidence_refs', [])) - citable_evidence(new))
+        delta['unavailable_assessment_refs'] = lost_refs
+        changed_metrics = any(m['status'] in ('changed', 'not_comparable') or (
+            m['status'] == 'unavailable' and m['old'] != m['new']
+        ) for m in delta['metrics'].values())
+        review = {'comparison': delta, 'previous_assessment': assessment, 'previous_assessment_id': assessment_id,
+                  'assessment_review': 'requires_agent_review' if assessment else 'no_saved_assessment',
+                  'needs_reassessment': bool(changed_metrics or any(delta['evidence'].values()) or lost_refs or any(
+                      c['status'] != 'passed' or c['observation_freshness'] != 'advanced' for c in new['condition_results']
+                  )),
+                  'conclusion': 'Review evidence and your stated conditions. This tool does not authorize or execute a purchase. Saved prose is not automatically revalidated by numeric thresholds.'}
+        result = self.store.save({**new, **review})
+        return {'analysis': result, **{key: result[key] for key in review}}
