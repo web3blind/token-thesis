@@ -7,7 +7,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 state/
-data/
+/data/
 PLAN.md
 API_ACCESS.md
 RESULT.md
