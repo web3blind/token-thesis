@@ -23,4 +23,4 @@ Persisted reasons and evidence lineage, not just remembered prices. A future rec
 New implementation during 2–3 December 2026. Uses the public MCP SDK and CoinGecko endpoints. No organizer recipe or private training-source archive is republished.
 
 ## Publication gates
-The local source release, four screenshots, HTML examples and actual-run MP4 are prepared. Repository and public video URLs are intentionally absent until owner-approved publication. Team/payout/KYC identity is a separate unresolved submission matter; do not infer it from API access registration. Final submission payload must be reviewed and authorized before dispatch.
+The local source release, four screenshots, HTML examples and actual-run MP4 are prepared. Source repository: https://github.com/web3blind/token-thesis (owner-approved publication). Public video hosting remains a separate action. Team/payout/KYC identity is a separate unresolved submission matter; do not infer it from API access registration. Final submission payload must be reviewed and authorized before dispatch.

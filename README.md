@@ -13,6 +13,8 @@ Token Thesis combines a runnable Python CLI, standard stdio MCP server and an or
 POSIX/Linux or macOS; Python 3.11+. State locking currently uses `fcntl` (native Windows is not supported).
 
 ```bash
+git clone https://github.com/web3blind/token-thesis.git
+cd token-thesis
 python3 -m venv .venv
 .venv/bin/python -m pip install -e '.[test]'
 ```
@@ -139,7 +141,7 @@ Four screenshots from a **recorded actual CLI execution** (condensed-output obse
 ![Saved economic reasoning with evidence references and an immutable ID](docs/assets/03-thesis.png)
 ![Actual recheck retaining the original reasoning and refusing to assert fresh cached data](docs/assets/04-recheck.png)
 
-[Demo description and accessible transcript](docs/DEMO.md). [Example research export](docs/assets/sample-research.html). [Example persisted reassessment export](docs/assets/sample-recheck.html). These exports are real snapshots, **not current quotes**. No market change was inserted for a dramatic demo. The video is prepared locally; publishing it and the repository requires owner approval.
+[Demo description and accessible transcript](docs/DEMO.md). [Example research export](docs/assets/sample-research.html). [Example persisted reassessment export](docs/assets/sample-recheck.html). These exports are real snapshots, **not current quotes**. No market change was inserted for a dramatic demo. The video is prepared locally; public video hosting and the final competition submission remain separate from this source publication.
 
 ## How CoinGecko API is used
 
@@ -180,4 +182,4 @@ Tests use synthetic data, temporary state and a real MCP stdio round trip; they 
 
 Market and onchain data powered by [CoinGecko](https://www.coingecko.com/en/api). Official API documentation: [CoinGecko Docs](https://docs.coingecko.com/).
 
-This is not an official CoinGecko product. The package does not ship a key or promise continued sponsored access. The current hackathon key expires on 31 December 2026; continued operation requires a suitable valid plan. Final hackathon submission/demo/publication are separate from implementing this local prototype.
+This is not an official CoinGecko product. The package does not ship a key or promise continued sponsored access. The current hackathon key expires on 31 December 2026; continued operation requires a suitable valid plan. Final hackathon submission and public video hosting are separate from this source release.
