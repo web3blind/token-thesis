@@ -28,7 +28,9 @@ def test_actual_stdio_protocol_round_trip(tmp_path):
                 shown=unpack(await session.call_tool('get_analysis',{'analysis_id':a['id'],'format':'markdown'}))
                 assert 'CoinGecko' in shown['markdown']
                 t=unpack(await session.call_tool('save_thesis',{'analysis_id':a['id'],'thesis':'Unlocks remain unverified. [token]','evidence_refs':['token']}))
-                assert t['id']!=a['id'] and t['assessment']['text']
+                assert t['id']!=a['id'] and t['assessment']['text_characters']
+                saved=unpack(await session.call_tool('get_analysis',{'analysis_id':t['id'],'section':'assessment'}))
+                assert saved['value']['text']=='Unlocks remain unverified. [token]'
                 checked=unpack(await session.call_tool('recheck_analysis',{'analysis_id':t['id'],'fetch_sources':False}))
                 assert checked['comparison']['baseline_id']==t['id']
                 assert checked['assessment_review']=='requires_agent_review'

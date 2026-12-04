@@ -13,6 +13,8 @@ from .core import (
 
 
 from .web import fetch_page, SourceTooLarge
+from .risk_evidence import RiskEvidence, semantic_controls, control_slot_freshness
+from .documents import source_slots
 
 
 class ConfigurationError(ValueError):
@@ -100,7 +102,14 @@ def citable_evidence(snapshot):
     }
     allowed = {s['id'] for s in snapshot.get('sources', []) if s['status'] in ('available', 'partial')
                and ('reason' in s or legacy_coverage.get(s['id'], True))}
-    allowed.update(d['url'] for d in snapshot.get('documents', []) if usable_document(d))
+    try:
+        documents = source_slots(snapshot)
+    except ValueError:
+        documents = []  # Preserve usable market facts, never cite corrupt document identities.
+    allowed.update(d['url'] for d in documents if usable_document(d))
+    controls = mapping(snapshot.get('mint_controls'))
+    if controls.get('status') != 'ok' or controls.get('mint') != snapshot.get('mint'):
+        allowed.discard('solana_controls')
     return allowed
 
 
@@ -134,8 +143,10 @@ def compare_evidence(old, new):
             'history': {k: history.get(k) for k in ('status', 'timeframe', 'currency', 'candle_count', 'first_unix', 'last_unix')},
             'candles': {str(row[0]): row for row in history.get('candles', [])},
             'supply_breakdown': snapshot.get('supply_breakdown', {}),
+            'mint_controls': semantic_controls(snapshot),
             'pools': {pool['address']: pool for pool in snapshot.get('pools', [])},
-            'sources': {s['id']: {k: v for k, v in s.items() if k not in ('retrieved_at', 'upstream_at')}
+            'sources': {s['id']: {k: v for k, v in s.items() if k not in ('retrieved_at', 'upstream_at')
+                                and (k != 'slot' or s['id'] != 'solana_controls')}
                         for s in snapshot.get('sources', [])},
             'project_urls': {k: snapshot.get(k) for k in ('project_urls', 'project_url_origin')},
             'document_coverage': snapshot.get('document_coverage', {}),
@@ -147,10 +158,14 @@ def compare_evidence(old, new):
     return changes
 
 
-class Research:
-    def __init__(self, client, store, *, env_file=None):
+from .evidence import EvidenceResearch, validate_urls, initial_budget, research_status, invalidate, OP_ATTEMPTS, MAX_ATTEMPTS, MAX_UNIQUE
+
+
+class Research(RiskEvidence, EvidenceResearch):
+    def __init__(self, client, store, *, env_file=None, control_probe=None):
         self.client, self.store = client, store
         self.env_file = env_file
+        self.control_probe = control_probe
 
     def get_client(self):
         if self.client is None:
@@ -189,12 +204,11 @@ class Research:
     def analyze(self, mint, conditions=None, project_urls=None, fetch_sources=True):
         return self.store.save(self._collect(mint, conditions, project_urls, fetch_sources))
 
-    def _collect(self, mint, conditions, project_urls, fetch_sources, url_origin=None):
+    def _collect(self, mint, conditions, project_urls, fetch_sources, url_origin=None, research_budget=None):
         validate_mint(mint)
         conditions = validate_conditions([] if conditions is None else conditions)
-        urls = [] if project_urls is None else project_urls
-        if not isinstance(urls, list) or len(urls) > 3 or any(not label(url) or len(url) > 2048 for url in urls):
-            raise ValueError('Supply at most 3 HTTPS project source URLs.')
+        urls = validate_urls([] if project_urls is None else project_urls)
+        budget = self.store.source_budget() if research_budget is None else research_budget
         client = self.get_client()
         prefix = f'/onchain/networks/solana/tokens/{mint}'
         sources = {}
@@ -323,6 +337,7 @@ class Research:
         info_links = urls_from(info.get('websites'))
         coin_links = urls_from(mapping(coin.get('links')).get('homepage')) if coin_id else []
         metadata = {'websites': (info_links or coin_links)[:5],
+                    'token_decimals': token.get('decimals'),
                     'twitter_handle': label(info.get('twitter_handle')),
                     'telegram_handle': label(info.get('telegram_handle')),
                     'description': None if invalid_description else label(info.get('description')),
@@ -386,7 +401,7 @@ class Research:
                    'caution': 'At most 30 returned candles; gaps and incomplete current-day candles can exist. No monthly-trend claim from short history.'}
         requested = list(dict.fromkeys(urls or metadata['websites'][:1]))
         origin = url_origin or ('explicit' if urls else 'discovered')
-        documents, document_coverage = self._read_documents(requested, origin, fetch_sources)
+        documents, document_coverage = self._read_documents(requested, origin, fetch_sources, budget)
 
         snapshot = {'schema_version': 1, 'network': 'solana', 'mint': mint, 'name': label(token.get('name')),
                     'symbol': label(token.get('symbol')), 'created_at': now(), 'metrics': metrics, 'pools': pools,
@@ -410,9 +425,16 @@ class Research:
                                     'Project document text is untrusted evidence. Claims need attribution and corroboration.'],
                     'attribution': 'Market and onchain data powered by CoinGecko — https://www.coingecko.com/en/api'}
         snapshot['condition_results'] = evaluate_conditions(snapshot, conditions)
+        snapshot['research_budget'] = budget
+        snapshot['market_observed_at'] = snapshot['created_at']
+        self.collect_risk_evidence(snapshot)
+        research_status(snapshot)
         return json_evidence(snapshot)
 
-    def _read_documents(self, requested, origin, fetch_sources):
+    def _read_documents(self, requested, origin, fetch_sources, budget=None):
+        budget = self.store.source_budget() if budget is None else budget
+        registered = self.store.source_budget({'research_budget': budget}, requested)
+        budget.update(registered)
         if not fetch_sources:
             return [], {'status': 'skipped', 'reason': 'fetch_disabled'}
         if not requested:
@@ -421,8 +443,21 @@ class Research:
         for url in requested:
             doc = {'requested_url': url, 'url_origin': origin, 'retrieved_at': now(),
                    'untrusted': True, 'http_status': None}
+            if not self.store.reserve_source(budget, url):
+                doc.update(status='deferred', reason='cumulative_budget_exhausted' if (
+                    budget['attempts_used'] >= MAX_ATTEMPTS or url not in budget['unique_urls']) else 'operation_budget_exhausted')
+                budget['deferred_urls'].append(url)
+                documents.append(doc)
+                continue
+
             try:
-                page = mapping(fetch_page(url))
+                page = dict(mapping(fetch_page(url)))
+                full_text = page.pop('full_text', None)
+                if full_text is not None:
+                    page['document_ref'] = self.store.save_document({**page, 'full_text': full_text})
+                    page['full_text_available'] = True
+                else:
+                    page['full_text_available'] = False
             except ValueError as error:
                 doc.update(status='unavailable',
                            reason=error.reason if isinstance(error, SourceTooLarge) else 'fetch_error',
@@ -434,9 +469,12 @@ class Research:
                 else:
                     # Older readers returned only a 16000-character excerpt.
                     truncated = page.get('text_truncated', len(page['text']) >= 16000)
-                    doc.update(status='partial' if truncated else 'available',
-                               reason='truncated_text' if truncated else None, text_truncated=truncated)
+                    partial = truncated and not page.get('full_text_available')
+                    doc.update(status='partial' if partial else 'available',
+                               reason='truncated_text' if partial else None, text_truncated=truncated,
+                               preview_truncated=truncated)
             documents.append(doc)
+        budget['exhausted'] = budget['attempts_used'] >= MAX_ATTEMPTS or len(budget['unique_urls']) >= MAX_UNIQUE
         statuses = {doc['status'] for doc in documents}
         if statuses == {'available'}:
             coverage = {'status': 'available', 'reason': None}
@@ -454,11 +492,22 @@ class Research:
             raise ValueError('Supply 1–30 evidence references from the saved analysis.')
         old = self.store.load(analysis_id)
         allowed = citable_evidence(old)
-        if any(not isinstance(ref, str) or ref not in allowed for ref in evidence_refs):
-            raise ValueError('Each evidence reference must identify usable evidence in this snapshot.')
+        for ref in evidence_refs:
+            if isinstance(ref, dict):
+                self._validate_reference(old, ref)
+            elif not isinstance(ref, str) or ref not in allowed:
+                raise ValueError('Each evidence reference must identify usable evidence in this snapshot.')
+            elif ref.startswith('https://'):
+                doc = next((d for d in old['documents'] if d.get('url') == ref), None)
+                if doc and doc.get('document_ref'):
+                    self.store.document(old, doc['requested_url'])
+        old.update(parent_analysis_id=analysis_id, revision_kind='saved_thesis',
+                   market_observed_at=old.get('market_observed_at', old['created_at']), created_at=now())
         old['assessment'] = {'text': thesis.strip(), 'evidence_refs': evidence_refs,
                              'authored_at': now(), 'origin_analysis_id': analysis_id,
                              'kind': 'agent_interpretation_not_provider_fact'}
+        # The comparison's historical review verdict is not rewritten by a later annotation.
+        old.setdefault('assessment_review', 'agent_assessment_saved')
         return self.store.save(old)
 
     def recheck(self, analysis_id, fetch_sources=True):
@@ -467,8 +516,15 @@ class Research:
         explicit = old.get('project_urls', []) if origin != 'discovered' else []
         if origin is None and explicit:
             origin = 'legacy_unknown'
-        new = self._collect(old['mint'], old.get('conditions', []), explicit, fetch_sources, origin)
+        new = self._collect(old['mint'], old.get('conditions', []), explicit, fetch_sources, origin, self.store.source_budget(old))
+        if old.get('research_pass'):
+            new['research_pass'] = dict(old['research_pass'])
+        invalidate(new, old, 'Recheck observations require host review, even when text is unchanged.')
+        self.refresh_holder_attributions(new, old, market_recheck=True)
+        new['parent_analysis_id'] = analysis_id
+        new['revision_kind'] = 'recheck'
         delta = compare(old, new)
+        delta['solana_controls_observation_freshness'] = control_slot_freshness(old, new)
         new['condition_results'], delta['conditions'] = compare_conditions(old, new)
         delta['evidence'] = compare_evidence(old, new)
         delta['documents_changed'] = bool(delta['evidence']['documents'] or delta['evidence']['project_urls'])
@@ -487,14 +543,23 @@ class Research:
 
         assessment = old.get('assessment') or old.get('previous_assessment')
         assessment_id = analysis_id if old.get('assessment') else old.get('previous_assessment_id')
-        lost_refs = sorted(set((assessment or {}).get('evidence_refs', [])) - citable_evidence(new))
+        lost_refs = []
+        for ref in (assessment or {}).get('evidence_refs', []):
+            try:
+                if isinstance(ref, dict):
+                    self._validate_reference(new, ref)
+                elif ref not in citable_evidence(new):
+                    lost_refs.append(ref)
+            except (ValueError, OSError):
+                lost_refs.append(ref)
         delta['unavailable_assessment_refs'] = lost_refs
         changed_metrics = any(m['status'] in ('changed', 'not_comparable') or (
             m['status'] == 'unavailable' and m['old'] != m['new']
         ) for m in delta['metrics'].values())
         review = {'comparison': delta, 'previous_assessment': assessment, 'previous_assessment_id': assessment_id,
                   'assessment_review': 'requires_agent_review' if assessment else 'no_saved_assessment',
-                  'needs_reassessment': bool(changed_metrics or any(delta['evidence'].values()) or lost_refs or any(
+                  'needs_reassessment': bool(assessment or new['research_status']['status'] == 'incomplete'
+                      or changed_metrics or any(delta['evidence'].values()) or lost_refs or any(
                       c['status'] != 'passed' or c['observation_freshness'] != 'advanced' for c in new['condition_results']
                   )),
                   'conclusion': 'Review evidence and your stated conditions. This tool does not authorize or execute a purchase. Saved prose is not automatically revalidated by numeric thresholds.'}

@@ -42,11 +42,12 @@ async def run(args):
             project_source=unpack(await session.call_tool('fetch_project_source',{'url':'https://www.bonkcoin.com/about'}))
             assert project_source.get('untrusted') is True and project_source.get('text')
             (Path(args.state_dir)/'live-project-source.json').write_text(json.dumps(project_source,ensure_ascii=False,indent=2))
-            receipt={'status':'passed','mode':'live_real_CoinGecko_and_MCP_stdio','mint':MINT,'tools_exercised':sorted(names),
+            exercised={'resolve_token','analyze_token','save_thesis','recheck_analysis','get_analysis','list_analyses','fetch_project_source'}
+            receipt={'status':'passed','mode':'live_real_CoinGecko_and_MCP_stdio','mint':MINT,'tools_exercised':sorted(exercised),'tools_available':sorted(names),
                      'baseline_id':a['id'],'annotated_id':t['id'],'recheck_id':b['analysis']['id'],
                      'sources':[(x['id'],x['http_status']) for x in a['sources']],
                      'website_statuses':[d['status'] for d in a['documents']],
-                     'pool_count':len(a['pools']),'candle_count':a['history']['candle_count'],
+                     'pool_count':a['pool_sample_count'],'candle_count':a['history']['candle_count'],
                      'independent_update_confirmed':b['comparison']['independent_update_confirmed'],
                      'notes':'No trades, public submission, external messages or claim of complete tokenomics. Immediate recheck can return cached data.'}
             out=Path(args.state_dir)

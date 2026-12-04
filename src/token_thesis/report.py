@@ -45,6 +45,94 @@ def link(text, url):
     return '[' + inert(text) + '](' + quote(url, safe=':/?=&%#@') + ')'
 
 
+def citation_label(ref):
+    if isinstance(ref, str):
+        return ref
+    return (str(ref.get('requested_url')) + ' [' + str(ref.get('start')) + ',' + str(ref.get('end'))
+            + ') document SHA256=' + str(ref.get('content_sha256')) + ' chunk SHA256='
+            + str(ref.get('chunk_sha256')) + ' snapshot=' + str(ref.get('analysis_id')))
+
+
+def risk_report(snapshot, language='en'):
+    ru = language == 'ru'
+    t = lambda en, russian: russian if ru else en
+    bounded = lambda value: inert(str(value)[:500])
+    controls = snapshot.get('mint_controls', {})
+    lines = ['', '## ' + t('Mint controls and concentration risks', 'Риски управления mint и концентрации'),
+             t('Parsed onchain facts are separate from project claims and agent holder attributions. Absence of one control is not risk-free.',
+               'Разобранные onchain-факты отделены от заявлений проекта и атрибуции агента. Отсутствие одного полномочия не означает отсутствие риска.'),
+             '- Solana controls: **' + bounded(controls.get('status', 'not_checked')) + '**.']
+    if controls.get('status') == 'ok':
+        c = controls.get('controls', {})
+        lines += ['- Mint: ' + bounded(controls.get('mint')) + '; program: ' + bounded(controls.get('program')) + '.',
+                  '- Mint authority: ' + bounded(c.get('mint_authority', 'unavailable'))
+                  + '; freeze authority: ' + bounded(c.get('freeze_authority', 'unavailable'))
+                  + '. ' + t('None = verified absent at the inspected slot.', 'None = подтверждённое отсутствие в проверенном слоте.')]
+        fields = {
+            'permanent_delegate': ('authority', 'holder_can_revoke'),
+            'transfer_hook': ('authority', 'program_id', 'can_update_program'),
+            'transfer_fee_config': ('config_authority', 'withdraw_authority', 'effective_fee_status'),
+            'default_account_state': ('state',), 'non_transferable': (),
+        }
+        for name, keys in fields.items():
+            item = c.get(name, {})
+            lines.append('- **' + inert(name) + '**: ' + bounded(item.get('status', 'unavailable'))
+                         + '; ' + '; '.join(k + ': ' + bounded(item.get(k, 'unassessed')) for k in keys) + '.')
+        delegate = c.get('permanent_delegate', {})
+        if delegate.get('capabilities'):
+            lines.append(t('Permanent Delegate capabilities: ', 'Полномочия Permanent Delegate: ')
+                         + ', '.join(bounded(v) for v in delegate['capabilities'][:10]) + '.')
+        hook = c.get('transfer_hook', {})
+        if hook.get('can_update_program'):
+            lines.append(t('Transfer hook may currently be disabled, but retained authority can enable/update its program. This is a control risk, not a safety verdict.',
+                           'Transfer hook может быть отключён сейчас, но сохранённая authority может включить/заменить программу. Это риск управления, не признак безопасности.'))
+        fee = c.get('transfer_fee_config', {})
+        for key in ('older_fee', 'newer_fee'):
+            if isinstance(fee.get(key), dict):
+                lines.append('- ' + key + ': ' + '; '.join(k + ': ' + bounded(fee[key].get(k))
+                             for k in ('epoch', 'basis_points', 'maximum_fee_raw')) + '.')
+        unknown = c.get('unassessed_extensions', [])
+        lines.append(t('Unknown/unassessed extension types: ', 'Неоценённые типы расширений: ')
+                     + (', '.join(bounded(item.get('type')) for item in unknown[:128]) if unknown else t('none in inspected layout', 'нет в проверенной структуре')) + '.')
+    else:
+        lines.append(t('Controls unavailable/not checked is not verified absence: ', 'Недоступность/отсутствие проверки не подтверждает отсутствие полномочий: ')
+                     + bounded(controls.get('reason', 'not_checked')))
+    p = controls.get('provenance', {})
+    lines.append('- RPC: ' + bounded(p.get('rpc')) + '; slot: ' + bounded(p.get('slot'))
+                 + '; genesis: ' + bounded(p.get('genesis_hash')) + '; commitment: ' + bounded(p.get('commitment'))
+                 + '; retrieved: ' + bounded(p.get('retrieved_at')) + '; account SHA256: ' + bounded(p.get('account_sha256')) + '.')
+    lines += ['- ' + bounded(x) for x in controls.get('limitations', [])[:15]]
+    lines += ['', '### ' + t('Observed holders — not the complete distribution', 'Наблюдаемые держатели — не полное распределение'),
+              t('Raw provider concentration remains in market evidence above; its percentages/labels are not reclassified onchain facts.',
+                'Исходная концентрация провайдера остаётся в рыночных фактах выше; его проценты/метки не являются проверенной onchain-атрибуцией.')]
+    h = snapshot.get('holder_concentration', {})
+    if h.get('status') != 'sample_only':
+        lines.append(t('Adjusted sample unavailable: ', 'Скорректированная выборка недоступна: ') + bounded(h.get('reason', 'not_checked')))
+        return lines
+    lines.append(t('Denominator = TOTAL Solana mint supply, not filtered holders: ', 'Знаменатель = ПОЛНОЕ предложение Solana mint, не отфильтрованные держатели: ')
+                 + bounded(h.get('total_supply_raw')) + ' raw units; decimals: ' + bounded(h.get('decimals')) + '.')
+    lines.append('Sample count: ' + bounded(h.get('sample_count')) + '; excluded confirmed staking positions: '
+                 + bounded(h.get('excluded_staking_count')) + '; excluded raw balance: ' + bounded(h.get('excluded_staking_raw')) + '.')
+    for key, value in h.get('metrics', {}).items():
+        lines.append('- ' + inert(key) + ': ' + display(value) + '%.')
+    lines.append(t('Unknown attribution addresses retained in adjusted risk view: ', 'Неизвестные адреса сохранены в скорректированной оценке риска: ')
+                 + ', '.join(bounded(v) for v in h.get('unknown_attribution_addresses', [])[:100]) + '.')
+    for address, entry in list(snapshot.get('holder_attributions', {}).items())[:100]:
+        lines.append('- ' + bounded(address) + ': ' + bounded(entry.get('category')) + '; confirmed by agent: '
+                     + bounded(entry.get('confirmed')) + '; author: ' + bounded(entry.get('attributed_to'))
+                     + '; agent_attribution_not_verified_truth. ' + bounded(entry.get('notes')))
+        for ref in entry.get('evidence_refs', [])[:3]:
+            lines.append('  - Attribution citation (not automatic truth): ' + bounded(citation_label(ref)))
+    for lead in h.get('provider_labels', [])[:100]:
+        lines.append('- Unverified provider label: ' + bounded(lead.get('address')) + ': ' + bounded(lead.get('label')) + '.')
+    timing = h.get('timing', {})
+    lines.append('Holder upstream: ' + bounded(timing.get('holders_upstream_at')) + '; retrieved: '
+                 + bounded(timing.get('holders_retrieved_at')) + '; supply retrieved: ' + bounded(timing.get('supply_retrieved_at'))
+                 + '; RPC slot: ' + bounded(timing.get('rpc_slot')) + '. ' + bounded(timing.get('warning')))
+    lines += ['- ' + bounded(x) for x in h.get('limitations', [])[:15]]
+    return lines
+
+
 def render(s, language='en'):
     if language not in ('en', 'ru'): raise ValueError('language must be en or ru')
     ru = language == 'ru'
@@ -59,6 +147,7 @@ def render(s, language='en'):
     for key, m in s['metrics'].items():
         title = LABELS.get(key, (key, key))[1 if ru else 0]
         lines.append(f'- {inert(title)}: **{display(m["value"])} {inert(m["unit"])}**. {link(m["source"], sources[m["source"]]["endpoint"])}.')
+    lines += risk_report(s, language)
     lines += ['', '## ' + t('Liquidity and pool coverage', 'Ликвидность и охват пулов'),
               t('First-page sample only. Token-side reserves differ from two-sided TVL; neither measures executable order depth.',
                 'Только первая страница пулов. Резервы токена и двухсторонний TVL не показывают глубину конкретной продажи.')]
@@ -70,6 +159,23 @@ def render(s, language='en'):
               'governance': ('Governance and control', 'Управление и контроль')}
     for k, c in s['coverage'].items():
         lines.append(f'- **{titles[k][1 if ru else 0]}**: {inert(c["status"])}. {inert(c["reason"])}')
+    if s.get('question_coverage'):
+        lines += ['', '## ' + t('Research coverage, gaps and conflicts', 'Охват исследования, пробелы и противоречия')]
+        state = s.get('research_status', {})
+        lines.append('Status: **' + inert(state.get('status', 'incomplete')) + '**. ' + inert(state.get('warning', '')))
+        for question, entry in s['question_coverage'].items():
+            lines.append('- **' + inert(question) + '**: ' + inert(entry['status'])
+                         + '; review required: ' + str(bool(entry.get('review_required'))).lower()
+                         + '; agent: ' + inert(entry.get('attributed_to')) + '. ' + inert(entry.get('notes')))
+            for ref in entry.get('evidence_refs', []):
+                lines.append('  - ' + inert(citation_label(ref)))
+        budget = s.get('research_budget', {})
+        lines.append('Source budget: ' + str(budget.get('attempts_used', 0)) + '/' + str(budget.get('max_attempts', 48))
+                     + ' attempts; ' + str(len(budget.get('unique_urls', []))) + '/24 unique sources. '
+                     + 'Exhausted: ' + str(bool(budget.get('exhausted'))).lower() + '.')
+        if state.get('deferred_urls'):
+            lines.append('Deferred (not read): ' + ', '.join(inert(u) for u in state['deferred_urls']))
+        lines.append('Market facts observed at: ' + inert(s.get('market_observed_at', s['created_at'])) + '; evidence revision: ' + inert(s['created_at']))
     lines += ['', '## ' + t('Holders and history', 'Держатели и история'),
               f'{t("Daily candles", "Дневных свечей")}: {s["history"]["candle_count"]}. UTC Unix: {s["history"]["first_unix"]} — {s["history"]["last_unix"]}.',
               inert(s['history']['caution']), inert(s['holders']['caution']), '',
@@ -79,8 +185,16 @@ def render(s, language='en'):
         lines.append(f'- {link(url, url)}: **{inert(d["status"])}**.')
         if d.get('text'):
             lines.append(t('Untrusted source excerpt: ', 'Недоверенный фрагмент источника: ') + inert(d['text'][:2500]))
-            if d.get('text_truncated'):
-                lines.append(t('Partial reading: excerpt truncated; full fetched-text hash retained.', 'Частичное чтение: текст сокращён, хеш полученного полного текста сохранён.'))
+            lines.append('Requested: ' + inert(d.get('requested_url')) + '; retrieved: ' + inert(d.get('retrieved_at'))
+                         + '; document SHA256: ' + inert(d.get('content_sha256')) + '; characters: ' + str(d.get('text_length', len(d['text']))) + '.')
+            if d.get('document_ref') and d.get('full_text_available'):
+                lines.append(t('Full extracted text stored immutably; displayed excerpt is NOT the full reading. Use read_document/search_document to inspect remaining sections. ',
+                               'Полный извлечённый текст сохранён неизменяемо; показанный фрагмент НЕ означает прочтение документа. Остальные разделы: read_document/search_document. ')
+                             + 'Preview truncated: ' + str(bool(d.get('text_truncated'))).lower() + '.')
+            elif d.get('text_truncated'):
+                lines.append(t('Legacy partial reading: only excerpt/hash retained; full text unavailable.', 'Прежнее частичное чтение: сохранены только фрагмент/хеш; полного текста нет.'))
+            else:
+                lines.append(t('Legacy saved excerpt only; full-text availability is not established.', 'Сохранён только прежний фрагмент; наличие полного текста не установлено.'))
         else: lines.append(inert(d.get('error', 'No readable text.')))
     lines += ['', '## ' + t('User-defined conditions', 'Пользовательские условия')]
     for c in s['condition_results']:
@@ -90,7 +204,7 @@ def render(s, language='en'):
     assessment = s.get('assessment') or s.get('previous_assessment')
     if assessment:
         lines += ['', '## ' + (t('Previous reasoning — review required', 'Прежние выводы — требуется пересмотр') if not s.get('assessment') else t('Saved agent assessment', 'Сохранённое заключение агента')),
-                  '\n\n'.join(inert(line) for line in assessment['text'].splitlines() if line.strip()), t('Agent interpretation, not a provider fact. References: ', 'Интерпретация агента, не факт провайдера. Источники: ') + ', '.join(inert(x) for x in assessment['evidence_refs'])]
+                  '\n\n'.join(inert(line) for line in assessment['text'].splitlines() if line.strip()), t('Agent interpretation, not a provider fact. References: ', 'Интерпретация агента, не факт провайдера. Источники: ') + ', '.join(inert(citation_label(x)) for x in assessment['evidence_refs'])]
     lines += ['', '## ' + t('Sources, coverage and timestamps', 'Источники, охват и время')]
     for x in s['sources']:
         lines.append(f'- {link(x["id"], x["endpoint"])}: {inert(x["status"])}; HTTP {x["http_status"]}. Retrieved: {inert(x["retrieved_at"])}. Upstream: {inert(x.get("upstream_at") or "unknown")}.')
@@ -115,6 +229,11 @@ def render_delta(snapshot, language='en'):
         if changes: lines.append(f'- Changed evidence: **{inert(section)}** ({len(changes)} entries). Exact before/after in JSON.')
     for cond in c.get('conditions', []):
         lines.append(f'- Condition {inert(cond["metric"])}: {cond["previous_status"]} → {cond["status"]}; transition {inert(cond["comparison_status"])}; freshness {inert(cond["observation_freshness"])}.')
+    controls_freshness = c.get('solana_controls_observation_freshness')
+    if controls_freshness:
+        lines.append('Solana control-slot freshness: **' + inert(controls_freshness.get('status'))
+                     + '** (' + inert(controls_freshness.get('old_slot')) + ' → '
+                     + inert(controls_freshness.get('new_slot')) + '). Not evidence of fresh market prices.')
     lines += ['Independent upstream update confirmed: **' + str(c.get('independent_update_confirmed', False)).lower() + '**.',
               'Cached, repeated or regressed timestamps do not confirm a new observation. Saved reasoning requires agent review; no trade authorization.']
     return '\n'.join(lines)
