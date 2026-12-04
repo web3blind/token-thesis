@@ -53,6 +53,41 @@ def citation_label(ref):
             + str(ref.get('chunk_sha256')) + ' snapshot=' + str(ref.get('analysis_id')))
 
 
+def investor_report(snapshot, language='en'):
+    evidence = snapshot.get('investor_evidence')
+    if not evidence:
+        return []
+    ru = language == 'ru'
+    lines = ['', '## ' + ('Инвесторские данные API' if ru else 'Investor API evidence')]
+    h = evidence.get('holders_history', {})
+    holder_warning = ('Beta: это адреса, не люди и не доказательство принятия продукта. Запрошено 30 дней; пропуски и короткий диапазон не дают полного месячного тренда.'
+                      if ru else h.get('warning'))
+    lines.append('- ' + ('История адресов' if ru else 'Holder address history') + ': '
+                 + inert(h.get('status')) + '; ' + inert(h.get('first_at')) + ' → ' + inert(h.get('last_at'))
+                 + '; ' + display(h.get('first_count')) + ' → ' + display(h.get('last_count'))
+                 + '; Δ ' + display(h.get('change_addresses')) + ' (' + display(h.get('change_percent'))
+                 + '%); gaps: ' + display(h.get('gap_count')) + '. ' + inert(holder_warning))
+    markets = evidence.get('markets', {})
+    market_warning = ('Только первая страница, до 100 рынков. Глубина ±2% — данные провайдера, не гарантированная цена сделки; суммы площадок не складываются. Для quote-позиции это глубина другого базового актива, не продажи изучаемого токена. Флаги и trust не доказывают отсутствие накруток.'
+                      if ru else markets.get('warning', markets.get('reason')))
+    lines.append('- ' + ('Рынки' if ru else 'Markets') + ': ' + inert(markets.get('status')) + '. ' + inert(market_warning))
+    for market in markets.get('ranked_markets', []):
+        lines.append('- ' + inert(market['market'].get('name')) + ' ' + inert(market.get('base')) + '/' + inert(market.get('target'))
+                     + '; asset side: ' + inert(market.get('asset_side')) + '; spread: ' + display(market.get('bid_ask_spread_percentage'))
+                     + '%; 2% base price up/down USD: ' + display(market.get('cost_to_move_up_usd')) + ' / '
+                     + display(market.get('cost_to_move_down_usd')) + '; trust: ' + inert(market.get('trust_score') or 'unknown'))
+    supply = evidence.get('supply_diagnostics', {})
+    supply_warning = ('anomaly=true: ненадёжное обновление баланса; CoinGecko использует последний надёжный баланс до проверки. Неизвестный флаг не означает отсутствие аномалии. Глобальное предложение не равно выпуску Solana. Балансы и метки не подтверждают команду, стейкинг, вестинг или разблокировки.'
+                      if ru else supply.get('warning'))
+    lines.append('- ' + ('Предложение: аномальных кошельков ' if ru else 'Supply: anomalous wallets ')
+                 + display(supply.get('anomalous_wallet_count')) + '; unknown flags: ' + display(supply.get('unknown_anomaly_flag_count'))
+                 + '; non-circulating/outstanding: ' + display(supply.get('non_circulating_supply')) + ' / ' + display(supply.get('outstanding_supply'))
+                 + '; supply updated: ' + inert(supply.get('supply_updated_at')) + '. ' + inert(supply_warning))
+    lines.append('- ' + ('Будущие разблокировки: API не подтверждён. ' if ru else 'Future unlock API gap: ')
+                 + inert(evidence.get('future_unlocks', {}).get('reason')))
+    return lines
+
+
 def risk_report(snapshot, language='en'):
     ru = language == 'ru'
     t = lambda en, russian: russian if ru else en
@@ -147,6 +182,7 @@ def render(s, language='en'):
     for key, m in s['metrics'].items():
         title = LABELS.get(key, (key, key))[1 if ru else 0]
         lines.append(f'- {inert(title)}: **{display(m["value"])} {inert(m["unit"])}**. {link(m["source"], sources[m["source"]]["endpoint"])}.')
+    lines += investor_report(s, language)
     lines += risk_report(s, language)
     lines += ['', '## ' + t('Liquidity and pool coverage', 'Ликвидность и охват пулов'),
               t('First-page sample only. Token-side reserves differ from two-sided TVL; neither measures executable order depth.',

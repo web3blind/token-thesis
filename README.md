@@ -111,6 +111,29 @@ Ordinary snapshot responses are **compact manifests**. They retain metrics, sour
 
 Sections use bounded dot paths through dict keys/list indices, for example `history.candles` or `pools.0.reserve_usd`. Selected lists/objects default to 20 items (max 50), selected strings to 4,000 Unicode characters (max 8,000); follow `next_start` and inspect `total`. A section can contain nested data: narrow the path/page if its result still exceeds budget. `documents` always remains a manifest; corpus text uses `read_document`/`search_document`. Coverage citations and saved reasoning are retrievable without a key, not deleted. Default comparison links become count/digest manifests; retained pools show changed fields, while full old/new observations remain in their snapshot sections. Full stored JSON is unchanged in CLI `show ID --format json`. A response exceeding the practical **128,000-character dual-representation** MCP bound returns `response_budget_exceeded`, its saved ID and focused-read/export guidance rather than silently cutting facts.
 
+## Investor API evidence
+
+The API enrichment adds two bounded provider reads to an analysis/recheck; document expansion does not repeat them:
+
+- `holders_history`: `/onchain/networks/solana/tokens/{mint}/holders_chart?days=30`. Exact token metadata is checked. The observed first/last dates, counts, change and actual point count are shown. `gap_count` counts adjacent intervals longer than 24 hours, not missing calendar days. Beta address counts do not measure unique people or prove adoption; a requested 30 days does not guarantee a complete monthly series.
+- `market_tickers`: `/coins/{verified_id}/tickers?order=volume_desc&page=1&depth=true`. First page only, up to 100 rows; five ranked usable markets in the compact summary. It preserves spread, stale/anomaly/trading-incentive/trust fields and both provider-reported **2% price-move depth** directions. Malformed/unknown-quality or stale/anomalous rows have explicit exclusion reasons and remain in the focused raw sample. A null trust score stays unknown. No executable cross-venue sum, full-market share or absence-of-wash-trading claim is made.
+- Supply diagnostics reuse the already fetched `supply_breakdown`: identity, supply-specific update time, non-circulating/outstanding values, unknown/anomalous wallet flags and denominator differences. `anomaly=true` means an unreliable wallet update; CoinGecko documents fallback to its last known-good balance pending review. Price time does not certify fresh supply. Wallet labels/balances are not team ownership or vesting terms.
+
+**Depth orientation matters.** `cost_to_move_down_usd` describes a 2% fall in the pair's **base** price. If the researched token is the quote asset, this is not its sell-depth estimate. Even a correctly oriented provider estimate is not a guaranteed quote, order fill or sale proceeds. Ticker labels can format contract-address text; the exact canonical mint remains the asset identity, never a repaired label.
+
+`investor_evidence` is the compact summary. Full bounded observations are stored under `investor_details`, omitted and declared in ordinary MCP manifests. Read through the existing native tool:
+
+```json
+{"name":"get_analysis","arguments":{"analysis_id":"RETURNED_ID","section":"investor_details.market_tickers.rows","start":0,"limit":10}}
+{"name":"get_analysis","arguments":{"analysis_id":"RETURNED_ID","section":"investor_details.holders_history.raw_points","limit":50}}
+{"name":"get_analysis","arguments":{"analysis_id":"RETURNED_ID","section":"investor_details.supply_inputs"}}
+{"name":"get_analysis","arguments":{"analysis_id":"RETURNED_ID","section":"comparison.evidence.investor.markets"}}
+```
+
+Follow `next_start`. Large nested rows can exceed the response budget even below the item maximum: choose a smaller page/subpath; the saved data remains intact. Actual PUMP acceptance recovered a typed oversize on a 50-row raw request using 10-row native pages without refetching or recreating the baseline. Recheck stores semantic investor deltas, while ordinary comparison manifests expose a changed/digest/focused-section pointer. Raw observations and the prior interpretation survive offline restart; added sources do not auto-approve the economic question ledger.
+
+**Unlock capability, reviewed 4 December 2026:** no documented future unlock/vesting calendar API was found in the [official endpoint catalog](https://docs.coingecko.com/reference/endpoint-overview) and index. That is a scoped API gap, not evidence that a token has no unlocks. Supply breakdown is not a future calendar. Historical circulating/total supply charts are documented Enterprise-only; the tested Analyst key returned HTTP 401 on the historical circulating chart while the other APIs worked. These charts are not requested by default, no upgrade is purchased, and they would still describe history rather than future vesting. There is no paid third-party scraping dependency.
+
 ## Deeper evidence and coverage-driven stopping
 
 A successful HTTP request does not establish token economics. Persist selected official documents, inspect relevant sections (including later content), follow targeted links, and explicitly assess these question IDs:

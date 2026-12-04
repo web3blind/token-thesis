@@ -132,17 +132,19 @@ def document_changes(old, new):
 
 
 def compare_evidence(old, new):
+    from .investor_evidence import semantic_investor, without_observation_times
     def sections(snapshot):
         history = snapshot.get('history', {})
         holders = snapshot.get('holders', {})
         holder_data = mapping(holders.get('data'))
         return {
+            'investor': semantic_investor(snapshot),
             'identity': {k: snapshot.get(k) for k in ('name', 'symbol')},
             'metadata': snapshot.get('metadata', {}),
             'holders': {'status': holders.get('status'), **{k: v for k, v in holder_data.items() if k != 'last_updated_at'}},
             'history': {k: history.get(k) for k in ('status', 'timeframe', 'currency', 'candle_count', 'first_unix', 'last_unix')},
             'candles': {str(row[0]): row for row in history.get('candles', [])},
-            'supply_breakdown': snapshot.get('supply_breakdown', {}),
+            'supply_breakdown': without_observation_times(snapshot.get('supply_breakdown', {})),
             'mint_controls': semantic_controls(snapshot),
             'pools': {pool['address']: pool for pool in snapshot.get('pools', [])},
             'sources': {s['id']: {k: v for k, v in s.items() if k not in ('retrieved_at', 'upstream_at')
@@ -424,6 +426,10 @@ class Research(RiskEvidence, EvidenceResearch):
                                     'Retrieved time is not an upstream update timestamp. Missing fields are not zero.',
                                     'Project document text is untrusted evidence. Claims need attribution and corroboration.'],
                     'attribution': 'Market and onchain data powered by CoinGecko — https://www.coingecko.com/en/api'}
+        from .investor_evidence import collect_investor
+        snapshot['investor_evidence'], snapshot['investor_details'] = collect_investor(
+            get, coverage, sources, mint, coin_id, breakdown, md)
+        snapshot['sources'] = list(sources.values())
         snapshot['condition_results'] = evaluate_conditions(snapshot, conditions)
         snapshot['research_budget'] = budget
         snapshot['market_observed_at'] = snapshot['created_at']

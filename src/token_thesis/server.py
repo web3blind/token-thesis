@@ -53,6 +53,10 @@ def _comparison_manifest(comparison):
             evidence['pools'][address] = {'field_changes': {
                 k: {'old': old.get(k), 'new': new.get(k)}
                 for k in sorted(old.keys() | new.keys()) if old.get(k) != new.get(k)}}
+    for field, change in list(evidence.get('investor', {}).items()):
+        evidence['investor'][field] = {
+            'changed': True, 'sha256': sha256(to_json(change)).hexdigest(),
+            'read_section': 'comparison.evidence.investor.' + field}
     comparison['response_projection'] = {
         'kind': 'compact_comparison', 'document_links': 'counts/digests; use discover_links',
         'retained_pool_changes': 'changed fields only; added/removed rows retained',
@@ -69,6 +73,7 @@ def _project_snapshot(snapshot):
         snapshot['pool_sample_count'] = len(snapshot.pop('pools'))
     else:
         snapshot.setdefault('pool_sample_count', 0)
+    snapshot.pop('investor_details', None)
     snapshot.pop('supply_breakdown', None)
     snapshot.get('history', {}).pop('candles', None)
     snapshot.get('holders', {}).pop('data', None)
@@ -96,7 +101,7 @@ def _project_snapshot(snapshot):
     _comparison_manifest(snapshot.get('comparison'))
     snapshot['response_projection'] = {
         'kind': 'compact_snapshot', 'omitted_document_fields': ['text', 'full_text', 'sections', 'links'],
-        'focused_sections': ['pools', 'history.candles', 'holders.data', 'supply_breakdown',
+        'focused_sections': ['investor_details', 'investor_evidence', 'pools', 'history.candles', 'holders.data', 'supply_breakdown',
             'holder_concentration.rows', 'holder_concentration.attributions', 'holder_concentration.provider_labels',
             'holder_concentration.unknown_attribution_addresses', 'holder_attributions', 'holder_attribution_history',
             'assessment', 'previous_assessment', 'question_coverage', 'comparison'],
@@ -218,7 +223,7 @@ def make_server(service):
     @mcp.tool()
     def get_analysis(analysis_id: str, format: str = 'json', language: str = 'en',
                      section: str | None = None, start: StrictInt = 0, limit: StrictInt | None = None) -> dict:
-        """Offline compact manifest by default. Focused full data: section='pools', 'history.candles', 'holders.data.holders', 'supply_breakdown', 'assessment', 'previous_assessment', 'question_coverage' or 'comparison.evidence'. Dot paths may select dict keys/list indices; start/limit page selected lists/objects/text (defaults20 items/4000 chars; maxima50/8000). Documents always manifest-only; use read_document for cited full text. No silent fact truncation. Exact full JSON: CLI show ID --format json. en/ru Markdown/HTML available without section. No API key."""
+        """Offline compact manifest by default. Focused full data: section='investor_evidence', 'investor_details.market_tickers.rows', 'investor_details.holders_history.raw_points', 'pools', 'history.candles', 'holders.data.holders', 'supply_breakdown', 'assessment', 'previous_assessment', 'question_coverage' or 'comparison.evidence'. Dot paths may select dict keys/list indices; start/limit page selected lists/objects/text (defaults20 items/4000 chars; maxima50/8000). Documents always manifest-only; use read_document for cited full text. No silent fact truncation. Exact full JSON: CLI show ID --format json. en/ru Markdown/HTML available without section. No API key."""
         def read():
             d = service.store.load(analysis_id)
             if format not in ('json', 'markdown', 'html') or language not in ('en', 'ru'):
