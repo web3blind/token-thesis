@@ -8,7 +8,7 @@ from typing import Any
 from .client import APIError, BASE, Client
 from .core import (
     compare, compare_conditions, evaluate_conditions, now, number, numeric,
-    observation_freshness, validate_conditions, validate_mint,
+    observation_cutoff, observation_freshness, validate_conditions, validate_mint,
 )
 
 
@@ -539,8 +539,10 @@ class Research(RiskEvidence, EvidenceResearch):
                           for snapshot in (old, new)]
         holder_freshness = 'unavailable'
         if all('holders' in citable_evidence(snapshot) for snapshot in (old, new)):
-            holder_freshness = observation_freshness(holder_sources[1].get('upstream_at'),
-                                                     holder_sources[0].get('upstream_at'), has_baseline=True)
+            holder_freshness = observation_freshness(
+                holder_sources[1].get('upstream_at'), holder_sources[0].get('upstream_at'),
+                has_baseline=True, current_cutoff=observation_cutoff(new, holder_sources[1]),
+                previous_cutoff=observation_cutoff(old, holder_sources[0]))
         delta['holders_observation_freshness'] = holder_freshness
         delta['independent_update_confirmed'] = (
             holder_freshness == 'advanced'

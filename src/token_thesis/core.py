@@ -67,11 +67,26 @@ def timestamp(value):
     return None
 
 
-def observation_freshness(current_at, previous_at=None, *, has_baseline=False):
+def observation_cutoff(snapshot, observation=None):
+    """Use the observation's retrieval, never a later offline revision's creation."""
+    observation = observation or {}
+    source = next((s for s in snapshot.get('sources', [])
+                   if s.get('id') == observation.get('source')), {})
+    return (observation.get('retrieved_at') or source.get('retrieved_at')
+            or snapshot.get('market_observed_at') or snapshot.get('created_at') or now())
+
+
+def observation_freshness(current_at, previous_at=None, *, has_baseline=False,
+                          current_cutoff=None, previous_cutoff=None):
     values = (previous_at, current_at) if has_baseline else (current_at,)
     parsed = [timestamp(value) for value in values]
     if any(value not in (None, '') and time is None for value, time in zip(values, parsed)):
         return 'invalid_timestamp'
+    cutoffs = (previous_cutoff, current_cutoff) if has_baseline else (current_cutoff,)
+    for observed, cutoff in zip(parsed, cutoffs):
+        limit = timestamp(cutoff if cutoff is not None else now())
+        if limit is None or (observed is not None and observed > limit):
+            return 'invalid_timestamp'
     if any(time is None for time in parsed):
         return 'missing_timestamp'
     if not has_baseline:
@@ -88,7 +103,7 @@ def same_measurement(old, new):
     ))
 
 
-def metric_freshness(current, previous=None):
+def metric_freshness(current, previous=None, *, current_cutoff=None, previous_cutoff=None):
     if previous is not None and not same_measurement(previous, current):
         return 'not_comparable'
     if number(current.get('value')) is None or (
@@ -96,7 +111,9 @@ def metric_freshness(current, previous=None):
     ):
         return 'unavailable'
     return observation_freshness(current.get('upstream_at'), (previous or {}).get('upstream_at'),
-                                 has_baseline=previous is not None)
+                                 has_baseline=previous is not None,
+                                 current_cutoff=current.get('retrieved_at') or current_cutoff,
+                                 previous_cutoff=(previous or {}).get('retrieved_at') or previous_cutoff)
 
 
 def evaluate_conditions(snapshot, conditions, baseline=None):
@@ -109,7 +126,9 @@ def evaluate_conditions(snapshot, conditions, baseline=None):
         status = 'unknown' if v is None else ('passed' if OPS[c['op']](v, threshold) else 'failed')
         previous = baseline.get('metrics', {}).get(c['metric'], {}) if baseline is not None else None
         out.append({**c, 'status': status, 'observed': numeric(v), 'scope': m.get('scope'), 'unit': m.get('unit'),
-                    'upstream_at': m.get('upstream_at'), 'observation_freshness': metric_freshness(m, previous)})
+                    'upstream_at': m.get('upstream_at'), 'observation_freshness': metric_freshness(
+                        m, previous, current_cutoff=observation_cutoff(snapshot, m),
+                        previous_cutoff=observation_cutoff(baseline, previous) if baseline is not None else None)})
     return out
 
 
@@ -133,7 +152,8 @@ def compare(old, new):
     for key in sorted(set(old['metrics']) | set(new['metrics'])):
         a, b = old['metrics'].get(key, {}), new['metrics'].get(key, {})
         av, bv = number(a.get('value')), number(b.get('value'))
-        freshness = metric_freshness(b, a)
+        freshness = metric_freshness(b, a, current_cutoff=observation_cutoff(new, b),
+                                     previous_cutoff=observation_cutoff(old, a))
         if freshness == 'not_comparable':
             changes[key] = {'status': 'not_comparable', 'old': a, 'new': b}
         elif av is None or bv is None:

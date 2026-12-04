@@ -87,7 +87,8 @@ def market_tickers(payload, coin_id):
     rows = []
     summary = {'status': 'unavailable', 'source_id': 'market_tickers', 'page': 1, 'page_size_bound': 100, 'complete': False,
                'usable_count': 0, 'ranked_markets': [],
-               'warning': 'First-page sample, not all markets. Provider 2% orderbook depth is not a guaranteed quote or sale proceeds; no cross-venue executable total. Quote-side depth measures the other base asset, not this token sell pressure. Flags/trust are not wash-trading proof.'}
+               'usable_scope': 'data_quality_only_not_liquidity_assessed',
+               'warning': 'Usable means data/identity/flag checks only, not an assessment of liquidity adequacy. High spreads and zero depth may still be usable data. Zero depth does not guarantee a sale. First-page sample, not all markets. Provider 2% orderbook depth is not a guaranteed quote or sale proceeds; no cross-venue executable total. Quote-side depth measures the other base asset, not this token sell pressure. Flags/trust are not wash-trading proof.'}
     details = {'received_count': len(raw) if isinstance(raw, list) else None, 'bound': 100,
                'truncated': isinstance(raw, list) and len(raw) > 100, 'rows': rows}
     if not isinstance(raw, list):
@@ -119,11 +120,13 @@ def market_tickers(payload, coin_id):
                           'has_trading_incentive': market.get('has_trading_incentive') if type(market.get('has_trading_incentive')) is bool else None},
                       'base': bounded_label(row.get('base')), 'target': bounded_label(row.get('target')),
                       'asset_side': side, 'volume_usd': volume, **fields,
+                      'liquidity_adequacy': 'not_assessed',
                       'is_stale': row.get('is_stale') if type(row.get('is_stale')) is bool else None,
                       'is_anomaly': row.get('is_anomaly') if type(row.get('is_anomaly')) is bool else None,
                       'base_sell_2pct_usd': fields['cost_to_move_down_usd'] if side == 'base' else None,
                       'timestamp': row.get('timestamp'), 'trust_score': bounded_label(row.get('trust_score'))}
-        rows.append({'raw': value, 'excluded_reasons': reasons, 'usable': not reasons, 'normalized': normalized})
+        rows.append({'raw': value, 'excluded_reasons': reasons, 'usable': not reasons,
+                     'usable_scope': 'data_quality_only_not_liquidity_assessed', 'normalized': normalized})
     usable = [r['normalized'] for r in rows if r['usable']]
     usable.sort(key=lambda r: ((Decimal(r['volume_usd']) if r['volume_usd'] else Decimal(-1)).copy_negate(), r['index']))
     summary.update(status='partial' if usable else 'unavailable', usable_count=len(usable),
@@ -189,7 +192,9 @@ def semantic_investor(snapshot):
     summary = snapshot.get('investor_evidence', {})
     markets = []
     for row in details.get('market_tickers', {}).get('rows', []):
-        item = {key: value for key, value in row['normalized'].items() if key not in ('timestamp', 'index')}
+        # Scope annotations explain the reader contract, not a new provider observation.
+        item = {key: value for key, value in row['normalized'].items()
+                if key not in ('timestamp', 'index', 'liquidity_adequacy')}
         markets.append({'value': item, 'usable': row['usable'], 'excluded_reasons': row['excluded_reasons']})
     return {'holders_points': details.get('holders_history', {}).get('points'),
             'holders_status': summary.get('holders_history', {}).get('status'),

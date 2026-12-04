@@ -1,5 +1,6 @@
 """Fixed-origin CoinGecko Pro REST client. Never propagates provider error bodies."""
 import json
+from http.client import HTTPException
 import os
 from pathlib import Path
 import re
@@ -66,6 +67,6 @@ class Client:
                     self.sleep(delay)
                     continue
                 raise APIError(status) from None
-            except (URLError, TimeoutError, OSError, ValueError):
+            except (HTTPException, URLError, TimeoutError, OSError, ValueError):
                 raise APIError() from None
         raise APIError()

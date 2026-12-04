@@ -75,6 +75,17 @@ def invalidate(snapshot, baseline, reason):
     research_status(snapshot)
 
 
+class InputDiagnostic(ValueError):
+    """Only fixed application-owned metadata may cross the MCP error boundary."""
+    def __init__(self, code, field, value_kind, expected_bounds=None, suggested_request=None):
+        super().__init__(code)
+        self.details = {'code': code, 'field': field, 'value_kind': value_kind}
+        if expected_bounds is not None:
+            self.details['expected_bounds'] = expected_bounds
+        if suggested_request is not None:
+            self.details['suggested_request'] = suggested_request
+
+
 class EvidenceResearch:
     def begin_research_pass(self, analysis_id, purpose):
         """Explicit auditable scope boundary, never an implicit retry/reset or market refresh."""
@@ -213,8 +224,11 @@ class EvidenceResearch:
                 raise ValueError('Invalid question coverage status.')
             if not isinstance(notes, str) or not 1 <= len(notes.strip()) <= 2000:
                 raise ValueError('Explain the claim/gap/conflict or non-applicability (1–2000 chars).')
-            if not isinstance(refs, list) or len(refs) > 12 or (status in ('supported', 'conflicting') and not refs):
-                raise ValueError('Supported/conflicting claims require real evidence refs; maximum 12.')
+            minimum = 1 if status in ('supported', 'conflicting') else 0
+            if not isinstance(refs, list) or not minimum <= len(refs) <= 12:
+                raise InputDiagnostic('invalid_coverage_evidence_refs',
+                    'coverage.' + question + '.evidence_refs', 'array' if isinstance(refs, list) else 'non_array',
+                    {'minimum': minimum, 'maximum': 12})
             for ref in refs:
                 self._validate_reference(snapshot, ref)
             snapshot['question_coverage'][question] = {**copy.deepcopy(entry), 'attributed_to': attributed_to.strip(),

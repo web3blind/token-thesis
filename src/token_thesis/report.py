@@ -70,7 +70,10 @@ def investor_report(snapshot, language='en'):
     markets = evidence.get('markets', {})
     market_warning = ('Только первая страница, до 100 рынков. Глубина ±2% — данные провайдера, не гарантированная цена сделки; суммы площадок не складываются. Для quote-позиции это глубина другого базового актива, не продажи изучаемого токена. Флаги и trust не доказывают отсутствие накруток.'
                       if ru else markets.get('warning', markets.get('reason')))
-    lines.append('- ' + ('Рынки' if ru else 'Markets') + ': ' + inert(markets.get('status')) + '. ' + inert(market_warning))
+    qualification = ('usable — только проверки данных, идентичности и флагов, не оценка достаточности ликвидности. Высокий spread и нулевая depth могут сохранять usable=true. Нулевая глубина не гарантирует продажу.'
+                     if ru else 'Usable means data, identity and flag checks only, not an assessment of liquidity adequacy. High spread and zero depth can remain usable data. Zero depth does not guarantee a sale.')
+    lines.append('- ' + ('Рынки' if ru else 'Markets') + ': ' + inert(markets.get('status')) + '. ' + inert(market_warning)
+                 + ' ' + inert(qualification))
     for market in markets.get('ranked_markets', []):
         lines.append('- ' + inert(market['market'].get('name')) + ' ' + inert(market.get('base')) + '/' + inert(market.get('target'))
                      + '; asset side: ' + inert(market.get('asset_side')) + '; spread: ' + display(market.get('bid_ask_spread_percentage'))
@@ -168,6 +171,68 @@ def risk_report(snapshot, language='en'):
     return lines
 
 
+QUESTION_TITLES = {
+    'necessity_demand': ('Token necessity and demand', 'Необходимость токена и спрос'),
+    'value_flow_rights': ('Value flow and holder rights', 'Потоки стоимости и права держателя'),
+    'supply_valuation': ('Supply and valuation', 'Предложение и оценка'),
+    'allocation_vesting_unlocks': ('Allocation, vesting and future unlocks', 'Будущие выпуски и вестинг'),
+    'liquidity': ('Liquidity and execution uncertainty', 'Ликвидность и неопределённость исполнения'),
+    'control_governance': ('Control and governance', 'Контроль и управление')}
+
+
+def research_first_layer(s, language):
+    ru = language == 'ru'
+    t = lambda en, russian: russian if ru else en
+    state = s.get('research_status', {})
+    lines = ['', '## ' + t('Economic research: status and currency', 'Экономическое исследование: статус и актуальность'),
+        '- ' + t('Declared research status', 'Заявленный статус исследования') + ': **' + inert(state.get('status', 'not_assessed')) + '**. '
+        + t('Agent-attributed scope, not verified completeness or investment approval.', 'Охват по оценке агента, не проверенная полнота и не инвестиционное одобрение.'),
+        '- ' + t('Market facts observed at', 'Время наблюдения рыночных фактов') + ': ' + inert(s.get('market_observed_at', s['created_at']))
+        + '; ' + t('evidence revision', 'редакция доказательств') + ': ' + inert(s['created_at']) + '.']
+    comparison = s.get('comparison')
+    if comparison:
+        lines.append('- ' + t('Recheck against', 'Повторная проверка относительно') + ': ' + inert(comparison.get('baseline_id'))
+            + '; ' + t('independent upstream update confirmed', 'независимое обновление источника подтверждено') + ': '
+            + str(comparison.get('independent_update_confirmed', False)).lower() + '. '
+            + t('Cached, repeated or unknown freshness does not confirm a new observation. Recheck does not renew the saved interpretation.',
+                'Кэшированная, повторная или неизвестная свежесть не подтверждает новое наблюдение. Повторная проверка не обновляет сохранённый вывод.'))
+    unavailable = [x['id'] for x in s.get('sources', []) if x.get('status') not in ('ok', 'available')]
+    if unavailable:
+        lines.append('- ' + t('Partial/unavailable provider observations (not economic coverage)', 'Частичные/недоступные наблюдения провайдера (не экономический охват)')
+                     + ': ' + ', '.join(inert(x) for x in unavailable) + '.')
+    assessment = s.get('assessment') or s.get('previous_assessment')
+    if not s.get('assessment'):
+        lines.append(t('No current assessment. Evidence collection is not a completed economic interpretation.',
+                       'Текущего заключения нет. Сбор данных не является завершённой экономической интерпретацией.'))
+    assessment_lines = []
+    if assessment:
+        lines.append(t('Saved agent interpretation follows the unresolved questions below; it is not automatically reapproved.',
+                       'Сохранённая интерпретация агента приведена после нерешённых вопросов ниже; она не одобряется автоматически.'))
+        assessment_lines = ['', '## ' + (t('Saved agent assessment', 'Сохранённое заключение агента') if s.get('assessment')
+            else t('Previous reasoning — review required', 'Прежние выводы — требуется пересмотр')),
+            t('Authored at: ', 'Дата заключения: ') + inert(assessment.get('authored_at', assessment.get('saved_at', 'unknown')))
+            + '; ' + t('review status: ', 'статус пересмотра: ') + inert(s.get('assessment_review', 'not_recorded')) + '.',
+            '\n\n'.join(inert(line) for line in assessment['text'].splitlines() if line.strip()),
+            t('Agent interpretation, not a provider fact. References: ', 'Интерпретация агента, не факт провайдера. Источники: ')
+            + ', '.join(inert(citation_label(x)) for x in assessment['evidence_refs'])]
+    lines += ['', '## ' + t('Material unresolved questions', 'Существенные нерешённые вопросы')]
+    ledger = s.get('question_coverage', {})
+    gaps = [(q, e) for q, e in ledger.items() if e.get('status') not in ('supported', 'not_applicable') or e.get('review_required')]
+    for question, entry in gaps:
+        title = QUESTION_TITLES.get(question, (question, question))[1 if ru else 0]
+        lines.append('- **' + inert(title) + '**: ' + inert(entry.get('status'))
+            + '; ' + t('review required', 'требует пересмотра') + ': ' + str(bool(entry.get('review_required'))).lower()
+            + '; ' + t('agent', 'агент') + ': ' + inert(entry.get('attributed_to')) + '. ' + inert(entry.get('notes')))
+    if not gaps:
+        lines.append(t('No unresolved entries recorded in the host ledger; this is not proof of no risks.' if ledger else 'Economic question ledger not assessed; no completeness claim.',
+                       'В журнале агента не записаны нерешённые вопросы; это не доказательство отсутствия рисков.' if ledger else 'Экономические вопросы не оценены; полнота не установлена.'))
+    if state.get('deferred_urls'):
+        lines.append(t('Deferred, not read: ', 'Отложено, не прочитано: ') + ', '.join(inert(x) for x in state['deferred_urls']))
+    if state.get('budget_exhausted'):
+        lines.append(t('Research budget exhausted; unresolved scope remains.', 'Бюджет исследования исчерпан; нерешённые вопросы сохраняются.'))
+    return lines + assessment_lines
+
+
 def render(s, language='en'):
     if language not in ('en', 'ru'): raise ValueError('language must be en or ru')
     ru = language == 'ru'
@@ -178,7 +243,9 @@ def render(s, language='en'):
              f'{t("Retrieved", "Получено")}: {inert(s["created_at"])}', '',
              '> ' + t('Read-only research. Evidence, project claims and agent interpretations differ. No trade approval.',
                       'Исследование без сделок. Факты, заявления проекта и выводы агента различаются. Это не разрешение на покупку.'),
-             '', '## ' + t('Market evidence and supply', 'Рыночные факты и предложение')]
+             ]
+    lines += research_first_layer(s, language)
+    lines += ['', '## ' + t('Market evidence and supply', 'Рыночные факты и предложение')]
     for key, m in s['metrics'].items():
         title = LABELS.get(key, (key, key))[1 if ru else 0]
         lines.append(f'- {inert(title)}: **{display(m["value"])} {inert(m["unit"])}**. {link(m["source"], sources[m["source"]]["endpoint"])}.')
@@ -237,10 +304,6 @@ def render(s, language='en'):
         lines.append(f'- {inert(c["metric"])} {inert(c["op"])} {display(c["value"])}: **{c["status"]}**; observed {display(c["observed"])}; freshness: {inert(c.get("observation_freshness", "unknown"))}.')
     if not s['condition_results']: lines.append(t('No thresholds specified. No purchase authorization.', 'Пороги не заданы. Разрешение на покупку не выдавалось.'))
     if s.get('comparison'): lines += ['', render_delta(s, language)]
-    assessment = s.get('assessment') or s.get('previous_assessment')
-    if assessment:
-        lines += ['', '## ' + (t('Previous reasoning — review required', 'Прежние выводы — требуется пересмотр') if not s.get('assessment') else t('Saved agent assessment', 'Сохранённое заключение агента')),
-                  '\n\n'.join(inert(line) for line in assessment['text'].splitlines() if line.strip()), t('Agent interpretation, not a provider fact. References: ', 'Интерпретация агента, не факт провайдера. Источники: ') + ', '.join(inert(citation_label(x)) for x in assessment['evidence_refs'])]
     lines += ['', '## ' + t('Sources, coverage and timestamps', 'Источники, охват и время')]
     for x in s['sources']:
         lines.append(f'- {link(x["id"], x["endpoint"])}: {inert(x["status"])}; HTTP {x["http_status"]}. Retrieved: {inert(x["retrieved_at"])}. Upstream: {inert(x.get("upstream_at") or "unknown")}.')
