@@ -67,6 +67,16 @@ For oversized nested data, follow `response_budget_exceeded.suggested_request` e
 
 A market's usable flag means data/identity/quality checks only, not adequate liquidity. The explicit `usable_scope`/`liquidity_adequacy` annotations and adjacent report warnings apply even to zero depth or a high spread; do not treat them as trading venue recommendations.
 
+## Explorer references: optional additional verification
+
+The explorer feature supplies **reference links only**. It does not open destinations, acquire explorer labels, run a browser/API scraper or require another key. Inspect its native focused section and declared projection. Token/holder URLs are based on recognized explorer candidates from the same verified CoinGecko coin payload; unsupported providers remain unsupported. Addresses retain exact Solana case. Keep rejected/mismatched original links separate from any canonical URL derived from the verified mint/holder address; never say a repaired original passed validation.
+
+Read each sampled holder's original CoinGecko amount, total-supply share and provider label alongside the link. A reference is **not checked**, not an acquired source or an ownership claim. It cannot establish that the destination exists, a page was read, or a staking/exchange label was observed. Do not invent a provider ID, document/chunk citation or confirmed holder attribution for a generated URL. Existing citation and subject-bearing evidence rules still apply. Legacy experimental snapshots may retain historical metadata; the references-only feature does not refresh or independently validate it.
+
+If additional verification is appropriate, explain the question to the reader: what purpose the address serves, who can control or withdraw its funds, and what supports any name/category found independently. Do not promise 'more accurate data', order automatic scraping, bypass access controls or present this tool as granting permission to an agent. A person or agent that independently follows a link must respect the destination's conditions. Report what was actually checked separately from what merely has a reference.
+
+Missing names mean unknown, not a whale. A custody/staking/exchange name alone neither proves independent beneficial owners nor removes centralized control. Preserve raw percentages/denominators and require separate evidence before confirmed attribution or exclusions. Recheck of references changes sample/link context only; it is not an external label check or proof of disappearance. Reference generation consumes no additional provider/source-fetch budget.
+
 ## Investor API observations
 
 Use `investor_evidence` as a compact starting point, not the full dataset. Review native `get_analysis(section="investor_details.holders_history.raw_points")`, `investor_details.market_tickers.rows` (start with limit10), `investor_details.supply_inputs`, and the saved `supply_breakdown` when relevant. Follow next_start; if a nested page exceeds the wire budget, reduce the page or select a specific row/field rather than re-fetching analysis. The old snapshot remains intact.

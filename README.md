@@ -115,6 +115,18 @@ Sections use bounded dot paths through dict keys/list indices, for example `hist
 
 Readable Markdown/HTML starts with identity/time, economic research status/currentness, material unresolved questions and saved reasoning **before** the technical dossier. Initial collection explicitly has no current interpretation; a recheck labels old reasoning review-required rather than presenting it as new. Facts, detailed sources/citations and deltas remain below. `usable` for a market means its data/identity/quality flags passed checks, **not sufficient liquidity**: high spreads and zero reported depth may remain valid observations, not endorsements.
 
+## Explorer references for additional checks
+
+The tool can provide **links, not acquired explorer data**, for a token and up to ten sampled holder addresses when the same identity-verified CoinGecko coin response identifies a supported explorer. Solscan and Solana Explorer references help a reader check the purpose of an address. The tool does not open these links, fetch explorer pages/API responses, copy labels, require an additional key or add a new data vendor.
+
+Each reference must be treated as **not checked**. It is not a citation proving that a page was read, that a label exists, or that an address is a staking pool or exchange. Existing CoinGecko labels, amounts and shares remain attributed to CoinGecko, with the original total-supply denominator. Missing names mean unknown, not a single whale. Custody/staking/exchange names encountered independently do not themselves prove independent beneficial owners or remove centralized control; the existing evidence requirements for confirmed attribution and staking exclusions still apply.
+
+Solana identifiers are case-sensitive. An original CoinGecko explorer URL is assessed separately from a canonical URL derived from the verified mint or typed holder address. A mismatched original stays mismatched; it is never silently repaired and called valid. Only recognized mainnet provider routes receive clickable canonical references. Unsupported/unsafe/other-network candidates are not treated as verified links. Generating a link does not establish that its destination currently exists or is accessible.
+
+The report explains the optional check: inspect address purpose, custody/withdrawal powers and the basis of any provider label. This is **additional verification**, not a promise of more accurate information or an instruction to scrape. A person or agent independently following a link must respect the site's access conditions; these references grant no permission to bypass authentication, CAPTCHA or automation restrictions. API/document acquisition, reference generation and an independently performed browser check are separate actions.
+
+References persist for offline inspection and use existing native focused reads. Recheck can update reference/sample context, but does not check external labels or imply that a label disappeared. Old snapshots are never rewritten; historical experimental metadata, if present, must not be presented as a fresh explorer observation by this feature.
+
 ## Investor API evidence
 
 The API enrichment adds two bounded provider reads to an analysis/recheck; document expansion does not repeat them:

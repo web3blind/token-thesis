@@ -133,6 +133,7 @@ def document_changes(old, new):
 
 def compare_evidence(old, new):
     from .investor_evidence import semantic_investor, without_observation_times
+    from .explorer_evidence import compare_explorer
     def sections(snapshot):
         history = snapshot.get('history', {})
         holders = snapshot.get('holders', {})
@@ -157,6 +158,7 @@ def compare_evidence(old, new):
     a, b = sections(old), sections(new)
     changes = {key: differences(a[key], b[key]) for key in a}
     changes['documents'] = document_changes(old, new)
+    changes['explorer'] = compare_explorer(old, new)
     return changes
 
 
@@ -433,6 +435,8 @@ class Research(RiskEvidence, EvidenceResearch):
         snapshot['condition_results'] = evaluate_conditions(snapshot, conditions)
         snapshot['research_budget'] = budget
         snapshot['market_observed_at'] = snapshot['created_at']
+        from .explorer_evidence import collect_explorer
+        snapshot['explorer_evidence'] = collect_explorer(coin if coin_id else {}, mint, holders)
         self.collect_risk_evidence(snapshot)
         research_status(snapshot)
         return json_evidence(snapshot)

@@ -74,6 +74,13 @@ def _project_snapshot(snapshot):
     else:
         snapshot.setdefault('pool_sample_count', 0)
     snapshot.pop('investor_details', None)
+    if 'explorer_evidence' in snapshot:
+        explorer = snapshot['explorer_evidence']
+        snapshot['explorer_evidence'] = {
+            'mode': explorer.get('mode', 'historical_legacy_metadata'),
+            'observation_status': explorer.get('observation_status', 'not_refreshed'),
+            'coverage': explorer.get('coverage', {}), 'warning': explorer.get('warning'),
+            'read_section': 'explorer_evidence'}
     snapshot.pop('supply_breakdown', None)
     snapshot.get('history', {}).pop('candles', None)
     snapshot.get('holders', {}).pop('data', None)
@@ -81,7 +88,7 @@ def _project_snapshot(snapshot):
     if isinstance(concentration, dict):
         if 'unknown_attribution_addresses' in concentration:
             concentration['unknown_attribution_count'] = len(concentration.pop('unknown_attribution_addresses'))
-        for field in ('rows', 'attributions', 'provider_labels'):
+        for field in ('rows', 'attributions', 'provider_labels', 'explorer_claims'):
             concentration.pop(field, None)
     if 'holder_attributions' in snapshot:
         snapshot['holder_attribution_count'] = len(snapshot.pop('holder_attributions'))
@@ -101,7 +108,7 @@ def _project_snapshot(snapshot):
     _comparison_manifest(snapshot.get('comparison'))
     snapshot['response_projection'] = {
         'kind': 'compact_snapshot', 'omitted_document_fields': ['text', 'full_text', 'sections', 'links'],
-        'focused_sections': ['investor_details', 'investor_evidence', 'pools', 'history.candles', 'holders.data', 'supply_breakdown',
+        'focused_sections': ['explorer_evidence', 'investor_details', 'investor_evidence', 'pools', 'history.candles', 'holders.data', 'supply_breakdown',
             'holder_concentration.rows', 'holder_concentration.attributions', 'holder_concentration.provider_labels',
             'holder_concentration.unknown_attribution_addresses', 'holder_attributions', 'holder_attribution_history',
             'assessment', 'previous_assessment', 'question_coverage', 'comparison'],

@@ -251,6 +251,8 @@ def render(s, language='en'):
         lines.append(f'- {inert(title)}: **{display(m["value"])} {inert(m["unit"])}**. {link(m["source"], sources[m["source"]]["endpoint"])}.')
     lines += investor_report(s, language)
     lines += risk_report(s, language)
+    from .explorer_evidence import explorer_report
+    lines += explorer_report(s, language, inert, link)
     lines += ['', '## ' + t('Liquidity and pool coverage', 'Ликвидность и охват пулов'),
               t('First-page sample only. Token-side reserves differ from two-sided TVL; neither measures executable order depth.',
                 'Только первая страница пулов. Резервы токена и двухсторонний TVL не показывают глубину конкретной продажи.')]
